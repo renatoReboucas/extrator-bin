@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -5,6 +6,12 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::{audio_bank, bin_format, fallback, ffmpeg};
+
+/// Limite de tamanho para extrair/descompactar um `.bin` (5 GB).
+pub const MAX_UNPACK_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+/// Limite de tamanho total para compactar arquivos em um `.bin` (10 GB).
+pub const MAX_PACK_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+const BYTES_POR_GB: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -21,10 +28,10 @@ pub struct BatchRequest {
     pub mode: Mode,
     #[serde(default)]
     pub decode_pcm: bool,
-    /// Nome de um `.bin` específico da pasta de origem (só no modo extração).
-    /// `None` ou vazio processa todos os `.bin` da pasta em lote.
+    /// Nomes de `.bin` específicos da pasta de origem (só no modo extração).
+    /// Lista ausente ou vazia processa todos os `.bin` da pasta em lote.
     #[serde(default)]
-    pub selected_file: Option<String>,
+    pub selected_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -117,15 +124,17 @@ pub fn run(
 
     let mut files = list_files(&source)?;
     if request.mode == Mode::Extract {
-        if let Some(selecionado) = request
-            .selected_file
-            .as_deref()
-            .map(str::trim)
-            .filter(|nome| !nome.is_empty())
-        {
-            files = vec![selecionar_arquivo(&files, selecionado)?];
-        }
+        files = selecionar_arquivos(&files, &request.selected_files)?;
+        validar_limite_dos_bins(&files)?;
+    } else {
+        let total_bytes = somar_tamanhos(&files)?;
+        validar_limite_compactacao(total_bytes)?;
     }
+    let avisos_ids = if request.mode == Mode::Pack {
+        avisos_ids_numericos(&files)
+    } else {
+        Vec::new()
+    };
     let jobs = plan_jobs(files, request.mode, &source);
     let total: usize = jobs.iter().map(Job::outputs).sum();
 
@@ -134,7 +143,7 @@ pub fn run(
         successes: 0,
         failed: 0,
         errors: Vec::new(),
-        notes: Vec::new(),
+        notes: avisos_ids,
         output: None,
         bundled: 0,
     };
@@ -364,8 +373,8 @@ fn escrever_arquivo(path: &Path, dados: &[u8]) -> Result<()> {
     fs::write(path, dados).with_context(|| format!("não foi possível escrever {}", path.display()))
 }
 
-/// Lista os nomes dos `.bin` do nível superior de `source_dir`, ordenados.
-/// Usada pela UI para o seletor de um `.bin` específico.
+/// Lista os nomes dos `.bin` do nível superior de `source_dir`, ordenados por ID numérico.
+/// Usada pela UI para o seletor de `.bin` específicos.
 pub fn list_bin_files(source_dir: &str) -> Vec<String> {
     let dir = source_dir.trim();
     if dir.is_empty() {
@@ -381,31 +390,195 @@ pub fn list_bin_files(source_dir: &str) -> Vec<String> {
         .collect()
 }
 
-/// Valida o nome escolhido na UI e devolve o caminho correspondente na origem.
-fn selecionar_arquivo(files: &[PathBuf], selecionado: &str) -> Result<PathBuf> {
-    let nome_simples = Path::new(selecionado)
-        .file_name()
-        .and_then(|nome| nome.to_str())
-        == Some(selecionado)
-        && !selecionado.contains(['/', '\\']);
-    if !nome_simples || !selecionado.to_lowercase().ends_with(".bin") {
-        bail!("arquivo .bin selecionado inválido: {selecionado}");
+/// Extrai o primeiro ID numérico contínuo do nome do arquivo (sem a extensão).
+/// Ex.: `1.wav` → 1, `0001.wav` → 1, `VOICEALL_002.wav` → 2.
+fn extract_numeric_id(name: &str) -> Option<u64> {
+    let stem = Path::new(name)
+        .file_stem()
+        .and_then(|valor| valor.to_str())
+        .unwrap_or(name);
+    let bytes = stem.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let inicio = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            return stem[inicio..i].parse::<u64>().ok();
+        }
+        i += 1;
     }
-    let alvo = selecionado.to_lowercase();
-    files
-        .iter()
-        .find(|path| {
-            path.file_name()
-                .map(|nome| nome.to_string_lossy().to_lowercase() == alvo)
-                .unwrap_or(false)
-        })
-        .cloned()
-        .ok_or_else(|| {
-            anyhow!("arquivo .bin selecionado não encontrado na pasta de origem: {selecionado}")
-        })
+    None
 }
 
-/// Lista apenas arquivos do nível superior da pasta, ordenados por nome.
+/// Ordena por ID numérico crescente. Nomes sem número ficam ao final, em ordem
+/// alfabética; empates de ID usam o nome completo em minúsculas.
+fn sort_by_numeric_id(files: &mut [PathBuf]) {
+    files.sort_by_cached_key(|path| {
+        let nome = path
+            .file_name()
+            .map(|nome| nome.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let id = extract_numeric_id(&nome);
+        (id.is_none(), id.unwrap_or(0), nome)
+    });
+}
+
+/// Valida os nomes escolhidos na UI e devolve apenas os caminhos selecionados,
+/// preservando a ordem da pasta. Lista vazia devolve todos os arquivos.
+fn selecionar_arquivos(files: &[PathBuf], selecionados: &[String]) -> Result<Vec<PathBuf>> {
+    if selecionados.is_empty() {
+        return Ok(files.to_vec());
+    }
+    let mut vistos = HashSet::new();
+    let mut alvos = Vec::new();
+    for selecionado in selecionados {
+        let nome = selecionado.trim();
+        let nome_simples = !nome.is_empty()
+            && Path::new(nome).file_name().and_then(|valor| valor.to_str()) == Some(nome)
+            && !nome.contains(['/', '\\']);
+        if !nome_simples || !nome.to_lowercase().ends_with(".bin") {
+            bail!("arquivo .bin selecionado inválido: {selecionado}");
+        }
+        let chave = nome.to_lowercase();
+        if !vistos.insert(chave.clone()) {
+            continue;
+        }
+        let caminho = files
+            .iter()
+            .find(|path| {
+                path.file_name()
+                    .map(|valor| valor.to_string_lossy().to_lowercase() == chave)
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .ok_or_else(|| {
+                anyhow!(
+                    "arquivo .bin selecionado não encontrado na pasta de origem: {selecionado}"
+                )
+            })?;
+        alvos.push(caminho);
+    }
+    Ok(files
+        .iter()
+        .filter(|path| alvos.contains(path))
+        .cloned()
+        .collect())
+}
+
+/// Confere se um tamanho está dentro do limite informado.
+fn validar_limite(tamanho: u64, maximo: u64, acao: &str) -> Result<()> {
+    if tamanho > maximo {
+        let gb = |bytes: u64| bytes as f64 / BYTES_POR_GB as f64;
+        bail!(
+            "tamanho de {:.2} GB excede o limite de {:.0} GB para {acao}",
+            gb(tamanho),
+            gb(maximo)
+        );
+    }
+    Ok(())
+}
+
+/// Valida o limite de 5 GB para extrair/descompactar um `.bin`.
+pub fn validar_limite_extracao(tamanho: u64) -> Result<()> {
+    validar_limite(tamanho, MAX_UNPACK_BYTES, "extrair/descompactar")
+}
+
+/// Valida o limite de 10 GB para compactar/Converter arquivos em `.bin`.
+pub fn validar_limite_compactacao(tamanho: u64) -> Result<()> {
+    validar_limite(tamanho, MAX_PACK_BYTES, "compactar/converter")
+}
+
+/// Valida o tamanho de cada `.bin` antes de ler ou planejar os jobs.
+fn validar_limite_dos_bins(files: &[PathBuf]) -> Result<()> {
+    for path in files {
+        let nome = path
+            .file_name()
+            .map(|valor| valor.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if !nome.to_lowercase().ends_with(".bin") {
+            continue;
+        }
+        let tamanho = fs::metadata(path)
+            .with_context(|| format!("não foi possível ler o tamanho de {nome}"))?
+            .len();
+        validar_limite_extracao(tamanho).with_context(|| {
+            format!("arquivo .bin \"{nome}\" excede o limite de extração")
+        })?;
+    }
+    Ok(())
+}
+
+fn somar_tamanhos(files: &[PathBuf]) -> Result<u64> {
+    let mut total = 0u64;
+    for path in files {
+        let tamanho = fs::metadata(path)
+            .with_context(|| format!("não foi possível ler o tamanho de {}", path.display()))?
+            .len();
+        total = total
+            .checked_add(tamanho)
+            .ok_or_else(|| anyhow!("tamanho total dos arquivos excede o máximo suportado"))?;
+    }
+    Ok(total)
+}
+
+/// Gera avisos (sem bloquear) para IDs numéricos duplicados ou ausentes no lote.
+fn avisos_ids_numericos(files: &[PathBuf]) -> Vec<String> {
+    let mut por_id: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+    for path in files {
+        let nome = path
+            .file_name()
+            .map(|valor| valor.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if let Some(id) = extract_numeric_id(&nome) {
+            por_id.entry(id).or_default().push(nome);
+        }
+    }
+
+    let mut avisos = Vec::new();
+    let duplicados: Vec<String> = por_id
+        .iter()
+        .filter(|(_, nomes)| nomes.len() > 1)
+        .map(|(id, nomes)| format!("{id} ({})", nomes.join(", ")))
+        .collect();
+    if !duplicados.is_empty() {
+        avisos.push(format!(
+            "IDs numéricos duplicados: {}.",
+            duplicados.join("; ")
+        ));
+    }
+
+    if let (Some(&min), Some(&max)) = (por_id.keys().next(), por_id.keys().next_back()) {
+        let intervalo = (max - min).saturating_add(1);
+        let lacunas = intervalo.saturating_sub(por_id.len() as u64);
+        if lacunas > 0 {
+            let mut ausentes = Vec::new();
+            for id in min..=max {
+                if !por_id.contains_key(&id) {
+                    if ausentes.len() >= 50 {
+                        break;
+                    }
+                    ausentes.push(id.to_string());
+                }
+            }
+            let omitidos = lacunas.saturating_sub(ausentes.len() as u64);
+            let sufixo = if omitidos > 0 {
+                format!(" e mais {omitidos}")
+            } else {
+                String::new()
+            };
+            avisos.push(format!(
+                "IDs numéricos ausentes na sequência: {}{}.",
+                ausentes.join(", "),
+                sufixo
+            ));
+        }
+    }
+    avisos
+}
+
+/// Lista apenas arquivos do nível superior da pasta, ordenados por ID numérico.
 fn list_files(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut files: Vec<PathBuf> = fs::read_dir(dir)
         .with_context(|| format!("não foi possível ler a pasta {}", dir.display()))?
@@ -413,11 +586,7 @@ fn list_files(dir: &Path) -> Result<Vec<PathBuf>> {
         .map(|entrada| entrada.path())
         .filter(|path| path.is_file())
         .collect();
-    files.sort_by_key(|path| {
-        path.file_name()
-            .map(|nome| nome.to_string_lossy().to_lowercase())
-            .unwrap_or_default()
-    });
+    sort_by_numeric_id(&mut files);
     Ok(files)
 }
 
@@ -530,13 +699,13 @@ mod tests {
             dest_dir: dest.to_string_lossy().to_string(),
             mode,
             decode_pcm: false,
-            selected_file: None,
+            selected_files: Vec::new(),
         }
     }
 
-    fn request_com_bin(source: &Path, dest: &Path, selecionado: &str) -> BatchRequest {
+    fn request_com_bins(source: &Path, dest: &Path, selecionados: &[&str]) -> BatchRequest {
         BatchRequest {
-            selected_file: Some(selecionado.to_string()),
+            selected_files: selecionados.iter().map(|nome| nome.to_string()).collect(),
             ..request(source, dest, Mode::Extract)
         }
     }
@@ -818,6 +987,27 @@ mod tests {
     }
 
     #[test]
+    fn list_bin_files_segue_ordem_numerica() {
+        let dir = tempfile::tempdir().unwrap();
+        let origem = dir.path().join("origem");
+        fs::create_dir_all(&origem).unwrap();
+        for nome in ["10.bin", "2.bin", "1.bin", "b.BIN", "a.bin"] {
+            fs::write(origem.join(nome), b"x").unwrap();
+        }
+        let lista = list_bin_files(&origem.to_string_lossy());
+        assert_eq!(
+            lista,
+            vec![
+                "1.bin".to_string(),
+                "2.bin".to_string(),
+                "10.bin".to_string(),
+                "a.bin".to_string(),
+                "b.BIN".to_string()
+            ]
+        );
+    }
+
+    #[test]
     fn extrai_somente_o_bin_selecionado() {
         let dir = tempfile::tempdir().unwrap();
         let origem = dir.path().join("origem");
@@ -839,7 +1029,7 @@ mod tests {
         )
         .unwrap();
 
-        let resultado = run(&request_com_bin(&origem, &destino, "b_dois.bin"), |_| {}).unwrap();
+        let resultado = run(&request_com_bins(&origem, &destino, &["b_dois.bin"]), |_| {}).unwrap();
         assert_eq!((resultado.total, resultado.successes, resultado.failed), (1, 1, 0));
         assert_eq!(fs::read(destino.join("dois.txt")).unwrap(), b"conteudo dois");
         assert!(!destino.join("um.txt").exists());
@@ -847,7 +1037,7 @@ mod tests {
 
         // comparação de nome sem diferenciar maiúsculas/minúsculas
         let outro = dir.path().join("outro");
-        let r2 = run(&request_com_bin(&origem, &outro, "B_DOIS.BIN"), |_| {}).unwrap();
+        let r2 = run(&request_com_bins(&origem, &outro, &["B_DOIS.BIN"]), |_| {}).unwrap();
         assert_eq!((r2.total, r2.successes, r2.failed), (1, 1, 0));
         assert_eq!(fs::read(outro.join("dois.txt")).unwrap(), b"conteudo dois");
     }
@@ -866,7 +1056,7 @@ mod tests {
         fs::write(origem.join("lote.bin"), pacote).unwrap();
         fs::write(origem.join("banco.bin"), banco_sintetico()).unwrap();
 
-        let resultado = run(&request_com_bin(&origem, &destino, "lote.bin"), |_| {}).unwrap();
+        let resultado = run(&request_com_bins(&origem, &destino, &["lote.bin"]), |_| {}).unwrap();
         assert_eq!((resultado.total, resultado.successes, resultado.failed), (2, 2, 0));
         assert!(destino.join("x.txt").exists() && destino.join("y.txt").exists());
         assert!(!destino.join("banco_001.wav").exists());
@@ -883,18 +1073,169 @@ mod tests {
         fs::write(origem.join("sub").join("oculto.bin"), bin_format::pack("o.txt", b"o").unwrap()).unwrap();
         fs::write(origem.join("nota.txt"), b"texto").unwrap();
 
-        let inexistente = run(&request_com_bin(&origem, &destino, "nao_existe.bin"), |_| {})
+        let inexistente = run(&request_com_bins(&origem, &destino, &["nao_existe.bin"]), |_| {})
             .unwrap_err()
             .to_string();
         assert!(inexistente.contains("não encontrado"), "erro: {inexistente}");
 
         for invalido in ["../fora.bin", "sub/oculto.bin", "sub\\oculto.bin", "nota.txt", "C:\\a.bin"] {
-            let erro = run(&request_com_bin(&origem, &destino, invalido), |_| {})
+            let erro = run(&request_com_bins(&origem, &destino, &[invalido]), |_| {})
                 .unwrap_err()
                 .to_string();
             assert!(erro.contains("inválido"), "entrada {invalido}: {erro}");
         }
+        // um nome válido junto com um inválido aborta tudo antes de processar
+        let misto = run(
+            &request_com_bins(&origem, &destino, &["a.bin", "nao_existe.bin"]),
+            |_| {},
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(misto.contains("não encontrado"), "erro: {misto}");
         assert_eq!(fs::read_dir(&destino).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn selected_files_vazio_extrai_todos() {
+        let dir = tempfile::tempdir().unwrap();
+        let origem = dir.path().join("origem");
+        let destino = dir.path().join("destino");
+        fs::create_dir_all(&origem).unwrap();
+        fs::write(origem.join("a.bin"), bin_format::pack("a.txt", b"a").unwrap()).unwrap();
+        fs::write(origem.join("b.bin"), bin_format::pack("b.txt", b"b").unwrap()).unwrap();
+
+        let resultado = run(&request(&origem, &destino, Mode::Extract), |_| {}).unwrap();
+        assert_eq!((resultado.total, resultado.successes, resultado.failed), (2, 2, 0));
+        assert!(destino.join("a.txt").exists() && destino.join("b.txt").exists());
+    }
+
+    #[test]
+    fn extrai_multiplos_bins_selecionados_com_deduplicacao() {
+        let dir = tempfile::tempdir().unwrap();
+        let origem = dir.path().join("origem");
+        let destino = dir.path().join("destino");
+        fs::create_dir_all(&origem).unwrap();
+        for (bin, txt) in [("a_um.bin", "um.txt"), ("b_dois.bin", "dois.txt"), ("c_tres.bin", "tres.txt")] {
+            fs::write(origem.join(bin), bin_format::pack(txt, txt.as_bytes()).unwrap()).unwrap();
+        }
+
+        let resultado = run(
+            &request_com_bins(&origem, &destino, &["c_tres.bin", "a_um.bin", "A_UM.BIN"]),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!((resultado.total, resultado.successes, resultado.failed), (2, 2, 0));
+        assert!(destino.join("um.txt").exists());
+        assert!(destino.join("tres.txt").exists());
+        assert!(!destino.join("dois.txt").exists());
+    }
+
+    #[test]
+    fn extract_numeric_id_extrai_primeiro_numero() {
+        assert_eq!(extract_numeric_id("1.wav"), Some(1));
+        assert_eq!(extract_numeric_id("0001.wav"), Some(1));
+        assert_eq!(extract_numeric_id("VOICEALL_002.wav"), Some(2));
+        assert_eq!(extract_numeric_id("voz_10.wav"), Some(10));
+        assert_eq!(extract_numeric_id("sem_numero.wav"), None);
+        assert_eq!(extract_numeric_id("audio.mp3"), None);
+    }
+
+    fn ordenar_nomes(nomes: &[&str]) -> Vec<String> {
+        let mut paths: Vec<PathBuf> = nomes.iter().map(PathBuf::from).collect();
+        sort_by_numeric_id(&mut paths);
+        paths
+            .into_iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn ordenacao_numerica_por_id() {
+        assert_eq!(
+            ordenar_nomes(&["10.wav", "2.wav", "1.wav", "003.wav", "20.wav"]),
+            vec!["1.wav", "2.wav", "003.wav", "10.wav", "20.wav"]
+        );
+    }
+
+    #[test]
+    fn ordenacao_numerica_com_prefixo_e_sufixo() {
+        assert_eq!(
+            ordenar_nomes(&["voz_10.wav", "voz_2.wav", "voz_001.wav"]),
+            vec!["voz_001.wav", "voz_2.wav", "voz_10.wav"]
+        );
+        assert_eq!(
+            ordenar_nomes(&["VOICEALL_010.wav", "VOICEALL_002.wav"]),
+            vec!["VOICEALL_002.wav", "VOICEALL_010.wav"]
+        );
+    }
+
+    #[test]
+    fn ordenacao_numerica_coloca_sem_numero_no_final() {
+        assert_eq!(
+            ordenar_nomes(&["zebra.wav", "10.wav", "alfa.wav", "2.wav", "beta.wav"]),
+            vec!["2.wav", "10.wav", "alfa.wav", "beta.wav", "zebra.wav"]
+        );
+        // empate de ID usa o nome completo em minúsculas
+        assert_eq!(
+            ordenar_nomes(&["002.wav", "2.wav", "2.WAV"]),
+            vec!["002.wav", "2.wav", "2.WAV"]
+        );
+    }
+
+    #[test]
+    fn pack_preserva_ordem_numerica_no_bin() {
+        let dir = tempfile::tempdir().unwrap();
+        let origem = dir.path().join("lote");
+        let destino = dir.path().join("destino");
+        fs::create_dir_all(&origem).unwrap();
+        for nome in ["10.wav", "2.wav", "1.wav", "003.wav", "20.wav"] {
+            fs::write(origem.join(nome), format!("conteudo {nome}")).unwrap();
+        }
+
+        let resultado = run(&request(&origem, &destino, Mode::Pack), |_| {}).unwrap();
+        assert_eq!(resultado.bundled, 5);
+        let pacote = fs::read(destino.join("lote.bin")).unwrap();
+        let nomes: Vec<String> = bin_format::unpack_files(&pacote)
+            .unwrap()
+            .into_iter()
+            .map(|arquivo| arquivo.name)
+            .collect();
+        assert_eq!(nomes, vec!["1.wav", "2.wav", "003.wav", "10.wav", "20.wav"]);
+    }
+
+    #[test]
+    fn pack_gera_avisos_de_ids_duplicados_e_ausentes() {
+        let avisos = avisos_ids_numericos(&[
+            PathBuf::from("1.wav"),
+            PathBuf::from("2.wav"),
+            PathBuf::from("002.wav"),
+            PathBuf::from("5.wav"),
+        ]);
+        let texto = avisos.join(" ");
+        assert!(texto.contains("duplicados"), "avisos: {texto}");
+        assert!(texto.contains("2.wav") && texto.contains("002.wav"), "avisos: {texto}");
+        assert!(texto.contains("3, 4"), "avisos: {texto}");
+        assert!(!texto.contains("1,"), "avisos: {texto}");
+
+        let sem_problemas = avisos_ids_numericos(&[PathBuf::from("1.wav"), PathBuf::from("2.wav")]);
+        assert!(sem_problemas.is_empty());
+    }
+
+    #[test]
+    fn limites_de_tamanho_validam_no_limite_e_acima() {
+        assert!(validar_limite_extracao(MAX_UNPACK_BYTES).is_ok());
+        assert!(validar_limite_extracao(MAX_UNPACK_BYTES - 1).is_ok());
+        let erro = validar_limite_extracao(MAX_UNPACK_BYTES + 1)
+            .unwrap_err()
+            .to_string();
+        assert!(erro.contains("5 GB"), "erro: {erro}");
+
+        assert!(validar_limite_compactacao(MAX_PACK_BYTES).is_ok());
+        assert!(validar_limite_compactacao(MAX_PACK_BYTES - 1).is_ok());
+        let erro = validar_limite_compactacao(MAX_PACK_BYTES + 1)
+            .unwrap_err()
+            .to_string();
+        assert!(erro.contains("10 GB"), "erro: {erro}");
     }
 
     #[test]
@@ -910,7 +1251,7 @@ mod tests {
             dest_dir: origem.to_string_lossy().to_string(),
             mode: Mode::Pack,
             decode_pcm: false,
-            selected_file: None,
+            selected_files: Vec::new(),
         };
         assert!(run(&vazio, |_| {}).is_err());
     }
@@ -932,7 +1273,7 @@ mod tests {
             dest_dir: destino.to_string_lossy().to_string(),
             mode: Mode::Extract,
             decode_pcm: usar_ffmpeg,
-            selected_file: None,
+            selected_files: Vec::new(),
         };
         let resultado = run(&req, |_| {}).unwrap();
         assert_eq!((resultado.total, resultado.successes, resultado.failed), (259, 259, 0), "{:?}", resultado.errors);

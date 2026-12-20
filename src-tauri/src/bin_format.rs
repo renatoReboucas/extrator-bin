@@ -6,6 +6,8 @@ use flate2::write::DeflateEncoder;
 use flate2::Compression;
 use sha2::{Digest, Sha256};
 
+use crate::batch::MAX_UNPACK_BYTES;
+
 /// Assinatura do envelope individual: 8 bytes "EXTRBIN1".
 pub const MAGIC: &[u8; 8] = b"EXTRBIN1";
 /// Assinatura do envelope de lote (vários arquivos em um único `.bin`).
@@ -18,8 +20,6 @@ const FIXED_HEADER_LEN: usize = 8 + 1 + 2;
 const TRAILER_LEN: usize = 8 + 32;
 /// magic (8) + flags (1) + file_count (4)
 const BUNDLE_HEADER_LEN: usize = 8 + 1 + 4;
-/// Limite de segurança para o payload descompactado de um lote.
-const MAX_BUNDLE_PAYLOAD: u64 = 1024 * 1024 * 1024;
 
 /// Conteúdo de um arquivo restaurado de um envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,6 +190,9 @@ pub fn unpack(bytes: &[u8]) -> Result<Unpacked> {
     );
     let expected_hash = &bytes[trailer_start + 8..trailer_start + TRAILER_LEN];
     let payload = &bytes[trailer_start + TRAILER_LEN..];
+    if original_size > MAX_UNPACK_BYTES {
+        bail!("conteúdo do envelope excede o limite de 5 GB para extração");
+    }
 
     let data = if flags & FLAG_COMPRESSED != 0 {
         let decoder = DeflateDecoder::new(payload);
@@ -198,8 +201,14 @@ pub fn unpack(bytes: &[u8]) -> Result<Unpacked> {
         limited
             .read_to_end(&mut out)
             .context("falha ao descomprimir o conteúdo do envelope")?;
+        if out.len() as u64 > MAX_UNPACK_BYTES {
+            bail!("conteúdo do envelope excede o limite de 5 GB para extração");
+        }
         out
     } else {
+        if payload.len() as u64 > MAX_UNPACK_BYTES {
+            bail!("conteúdo do envelope excede o limite de 5 GB para extração");
+        }
         payload.to_vec()
     };
 
@@ -233,16 +242,19 @@ fn unpack_bundle(bytes: &[u8]) -> Result<Vec<Unpacked>> {
 
     let payload = &bytes[BUNDLE_HEADER_LEN..];
     let raw = if flags & FLAG_COMPRESSED != 0 {
-        let mut limited = DeflateDecoder::new(payload).take(MAX_BUNDLE_PAYLOAD + 1);
+        let mut limited = DeflateDecoder::new(payload).take(MAX_UNPACK_BYTES + 1);
         let mut out = Vec::new();
         limited
             .read_to_end(&mut out)
             .context("falha ao descomprimir o conteúdo do envelope")?;
-        if out.len() as u64 > MAX_BUNDLE_PAYLOAD {
-            bail!("conteúdo do envelope excede o limite permitido");
+        if out.len() as u64 > MAX_UNPACK_BYTES {
+            bail!("conteúdo do envelope excede o limite de 5 GB para extração");
         }
         out
     } else {
+        if payload.len() as u64 > MAX_UNPACK_BYTES {
+            bail!("conteúdo do envelope excede o limite de 5 GB para extração");
+        }
         payload.to_vec()
     };
 
@@ -589,6 +601,20 @@ mod tests {
         assert!(erro.contains("truncado") || erro.contains("descomprimir"), "erro: {erro}");
         let curto = unpack_files(&packed[..10]).unwrap_err().to_string();
         assert!(curto.contains("curto"), "erro: {curto}");
+    }
+
+    #[test]
+    fn rejeita_envelope_individual_acima_do_limite_de_5_gb() {
+        let mut packed = Vec::new();
+        packed.extend_from_slice(MAGIC);
+        packed.push(0);
+        packed.extend_from_slice(&1u16.to_le_bytes());
+        packed.push(b'a');
+        packed.extend_from_slice(&(MAX_UNPACK_BYTES + 1).to_le_bytes());
+        packed.extend_from_slice(&[0u8; 32]);
+        let erro = unpack(&packed).unwrap_err().to_string();
+        assert!(erro.contains("limite") && erro.contains("5 GB"), "erro: {erro}");
+        assert_eq!(MAX_UNPACK_BYTES, 5 * 1024 * 1024 * 1024);
     }
 
     #[test]

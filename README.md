@@ -6,7 +6,7 @@ Aplicativo desktop para Windows (Tauri v2 + Rust + React/TypeScript + shadcn/ui)
   - envelopes criados pelo próprio app (`EXTRBIN1` individual e `EXTRBIN2` de lote — descompacta e confere SHA-256 de cada arquivo);
   - bancos de voz RIFF/WAVE como o `VOICEALL.BIN` (tabela de offsets + WAVs ATRAC3plus) — com opção de decodificar para WAV PCM usando o `ffmpeg`, se ele estiver no PATH;
   - `.bin` de terceiros reconhecidos por assinatura (`infer` + assinaturas de áudio) ou embrulhados em gzip/zlib/zip/bzip2/xz.
-- **Converte todos os arquivos → um único `.bin`** (modo inverso): empacota todos os arquivos do nível superior da pasta de origem em **um só `.bin`** (envelope de lote `EXTRBIN2` com nomes originais, tamanhos, SHA-256 de cada arquivo e compressão deflate automática quando compensa). Ao extrair esse `.bin`, todos os arquivos originais são restaurados.
+- **Converte todos os arquivos → um único `.bin`** (modo inverso): empacota todos os arquivos do nível superior da pasta de origem em **um só `.bin`**, em **ordem numérica por ID** no nome do arquivo (envelope de lote `EXTRBIN2` com nomes originais, tamanhos, SHA-256 de cada arquivo e compressão deflate automática quando compensa). Ao extrair esse `.bin`, todos os arquivos originais são restaurados.
 
 A interface mostra o **progresso em tempo real** (barra, arquivo atual, contagem de sucessos e erros) e dispara **toasts** de sucesso, aviso ou erro ao final — além da lista detalhada de falhas por arquivo.
 
@@ -63,13 +63,13 @@ Para testar só o frontend no navegador (sem os comandos Rust): `npm run dev`.
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-54 testes unitários cobrindo:
+66 testes unitários cobrindo:
 
-- `bin_format`: round-trip do envelope individual (`EXTRBIN1`) e do envelope de lote (`EXTRBIN2`, com vários arquivos, arquivo vazio, compressível e incompressível), sanitização de nomes (`../`, caminhos, caracteres inválidos no Windows) e rejeição de magic/flags/contagem/tamanho/SHA-256 inválidos;
+- `bin_format`: round-trip do envelope individual (`EXTRBIN1`) e do envelope de lote (`EXTRBIN2`, com vários arquivos, arquivo vazio, compressível e incompressível), sanitização de nomes (`../`, caminhos, caracteres inválidos no Windows), rejeição de magic/flags/contagem/tamanho/SHA-256 inválidos e limite de 5 GB na extração;
 - `audio_bank`: detecção do banco RIFF/WAVE, deduplicação de offsets, recorte de cada WAV, rejeição de WAV truncado;
-- `fallback`: detecção de WAV/MP3/AAC/AMR/MIDI/AIFF/OGG/FLAC/WMA/M4A/PNG, descompactação de gzip, zlib, zip, bzip2 e xz;
+- `fallback`: detecção de WAV/MP3/AAC/AMR/MIDI/AIFF/OGG/FLAC/WMA/M4A/PNG, descompactação de gzip, zlib, zip, bzip2 e xz, limite de 5 GB;
 - `ffmpeg`: decodificação PCM real e mensagem de erro legível (esses dois testes são pulados automaticamente se o `ffmpeg` não estiver no PATH);
-- `batch`: round-trip completo `vários arquivos → um único .bin → vários arquivos`, pasta vazia sem gerar `.bin`, colisão no `.bin` gerado (`origem (1).bin`) e na extração (`arquivo (1).ext`), lote corrompido contado como uma falha, extração de banco sintético com offsets repetidos e padding, `.bin` de terceiros, erro por arquivo sem interromper o lote, escolha de um `.bin` específico (lista da origem, extração só dele, nome inexistente/inválido rejeitado), validação de pastas e de subpastas ignoradas.
+- `batch`: round-trip completo `vários arquivos → um único .bin → vários arquivos`, pasta vazia sem gerar `.bin`, colisão no `.bin` gerado (`origem (1).bin`) e na extração (`arquivo (1).ext`), lote corrompido contado como uma falha, extração de banco sintético com offsets repetidos e padding, `.bin` de terceiros, erro por arquivo sem interromper o lote, ordenação numérica por ID (prefixos/sufixos, sem número ao final, preservada no `EXTRBIN2`) e avisos de IDs duplicados/ausentes, limites de 5 GB para extrair e 10 GB para compactar (no limite e acima), seleção múltipla de `.bin` (lista vazia = todos, múltiplos selecionados com deduplicação/caixa, nome inexistente/inválido aborta tudo), validação de pastas e de subpastas ignoradas.
 
 ### Teste opcional com o `VOICEALL.BIN` real
 
@@ -103,15 +103,19 @@ Saídas (dependendo do alvo configurado em `src-tauri/tauri.conf.json`):
 1. Selecione a **pasta de origem** e a **pasta de destino** (precisam ser diferentes).
 2. Escolha o modo no **Switch**:
    - desligado (padrão): **Extrair `.bin` → original** — processa os arquivos `.bin` do nível superior da origem;
-   - ligado: **Converter para `.bin`** — empacota **todos** os arquivos do nível superior da origem em **um único `.bin`** chamado `<nome-da-pasta>.bin` (ex.: pasta `origem` → `origem.bin`). Para restaurar, use o modo de extração com esse `.bin` na origem.
-3. Ainda no modo de extração, o campo **“Arquivo .bin para extrair”** lista os `.bin` encontrados na pasta de origem:
-   - **Todos os N arquivos .bin (lote)** (padrão): extrai todos em lote;
-   - escolher um nome específico na lista (ou clicar em **“Escolher .bin…”** para abrir o seletor de arquivos `.bin` diretamente): extrai **somente** aquele `.bin` e ignora os demais. Quando há mais de um `.bin`, a UI avisa que o padrão é o lote e que a seleção de um item desconsidera os outros.
-   - Se a origem tiver apenas 1 `.bin`, ele já é o único item; se não tiver nenhum, a UI avisa. Escolher um `.bin` por “Escolher .bin…” também define a pasta de origem como a pasta desse arquivo.
+   - ligado: **Converter para `.bin`** — empacota **todos** os arquivos do nível superior da origem em **um único `.bin`** chamado `<nome-da-pasta>.bin` (ex.: pasta `origem` → `origem.bin`), em ordem numérica por ID. Para restaurar, use o modo de extração com esse `.bin` na origem.
+   - O card de modo mostra os limites: **até 5 GB para extrair/descompactar** e **até 10 GB para compactar/converter**, destacando o limite do modo atual.
+3. Ainda no modo de extração, a lista com checkboxes **“Arquivos .bin para extrair”** mostra os `.bin` encontrados na pasta de origem, em ordem numérica por ID:
+   - **Nenhum marcado (padrão)**: extrai **todos** os `.bin` da pasta em lote;
+   - marcar um ou mais `.bin` (ou usar **“Marcar todos”** / **“Limpar”**): extrai **somente** os marcados e ignora os demais; a UI mostra a contagem (ex.: “2 de 5 selecionados — os demais serão ignorados”);
+   - **“Escolher .bin…”** abre o seletor de arquivos filtrado por `.bin`, define a pasta de origem como a pasta do arquivo e marca somente ele;
+   - se não houver `.bin` na origem, a UI avisa. A seleção é limpa ao trocar de pasta ou de modo.
 4. Se o `ffmpeg` estiver disponível, aparece também a caixa **“Decodificar áudio para WAV PCM (via ffmpeg)”**: marcada, os WAVs ATRAC3+ de bancos de voz são convertidos para WAV PCM 16 bits (tocável em qualquer player); desmarcada ou sem `ffmpeg`, os WAVs originais são extraídos como estão.
 5. Clique em **Iniciar processamento** e acompanhe a barra de progresso. Ao final, um toast resume o resultado e os erros aparecem listados por arquivo.
 
 Subpastas não são processadas. Arquivos existentes no destino nunca são sobrescritos: o app cria `nome (1).ext`, `nome (2).ext` etc. (o mesmo vale para o `.bin` gerado: `origem (1).bin`).
+
+A ordenação dos arquivos usa o primeiro número contínuo do nome (sem a extensão), por exemplo `1.wav`, `2.wav`, `003.wav`, `10.wav`, `VOICEALL_002.wav`; arquivos sem número ficam ao final, em ordem alfabética. No modo de conversão, IDs duplicados ou lacunas na sequência geram avisos (sem bloquear). Arquivos `.bin` acima de 5 GB não são extraídos, e pastas cujos arquivos somam mais de 10 GB não são convertidas.
 
 ## Documentação
 

@@ -2,8 +2,8 @@ use std::io::{Cursor, Read};
 
 use flate2::read::{GzDecoder, ZlibDecoder};
 
-/// Limite de segurança para conteúdo descompactado de invólucros.
-const MAX_DECOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
+/// Limite de segurança para conteúdo descompactado de invólucros (5 GB).
+const MAX_DECOMPRESSED_BYTES: u64 = crate::batch::MAX_UNPACK_BYTES;
 const MAX_DEPTH: u8 = 2;
 
 /// GUID do WMA/ASF (primeiros 16 bytes do cabeçalho ASF).
@@ -331,6 +331,11 @@ mod tests {
         let detectado = detect_foreign(&zip_bytes).unwrap();
         assert_eq!(detectado.extension, "wav");
         assert_eq!(detectado.data, wav);
+    }
+
+    #[test]
+    fn limite_de_descompactacao_do_fallback_e_5_gb() {
+        assert_eq!(MAX_DECOMPRESSED_BYTES, 5 * 1024 * 1024 * 1024);
     }
 
     #[test]

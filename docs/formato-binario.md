@@ -28,13 +28,15 @@ offset  tamanho  campo
                      data       (size bytes) conteúdo do arquivo
 ```
 
-- **Um único `.bin`**: o modo “Converter para `.bin`” lista os arquivos do nível superior da origem (ordenados por nome, ignorando subpastas), lê todos e grava **um só arquivo** no destino chamado `<nome-da-pasta-de-origem>.bin` (ex.: `C:\...\origem` → `origem.bin`; se a pasta for uma raiz sem nome, `arquivos.bin`). Pasta vazia → nenhum `.bin` é criado e a UI avisa “Nenhum arquivo encontrado”.
+- **Um único `.bin`**: o modo “Converter para `.bin`” lista os arquivos do nível superior da origem em **ordem numérica por ID** (ignorando subpastas), lê todos e grava **um só arquivo** no destino chamado `<nome-da-pasta-de-origem>.bin` (ex.: `C:\...\origem` → `origem.bin`; se a pasta for uma raiz sem nome, `arquivos.bin`). Pasta vazia → nenhum `.bin` é criado e a UI avisa “Nenhum arquivo encontrado”. A ordenação usa o primeiro número contínuo do nome sem a extensão (ex.: `1.wav`, `2.wav`, `003.wav`, `10.wav`, `VOICEALL_002.wav`), em `u64` crescente; nomes sem número ficam ao final em ordem alfabética e empates usam o nome completo em minúsculas. IDs duplicados ou lacunas na sequência geram avisos em `notes`, sem bloquear.
+- **Limite para compactar**: antes de ler os arquivos, a soma dos tamanhos do nível superior é conferida contra **10 GB** (`MAX_PACK_BYTES`). Se ultrapassar, o processamento é abortado com erro claro e nenhum `.bin` é gerado.
 - **Colisão**: se `origem.bin` já existir no destino, grava `origem (1).bin`, `origem (2).bin` etc.
 - **Compressão automática**: o bloco inteiro (cabeçalho dos registros + conteúdos) é comprimido com `deflate` (nível padrão do `flate2`) e só é usado se ficar **menor** que o bloco cru. Por isso um lote só de arquivos já comprimidos (JPG, MP3, WAV ATRAC3+) fica com `flags = 0`; um lote com textos tende a ficar bem menor.
 - **Extração**: cada registro vira um arquivo na pasta destino, na ordem em que está no lote; cada arquivo conta como um item no progresso (`total` = `file_count`). Se o `.bin` não puder ser aberto (truncado, corrompido, flags inválidas), conta como **uma única falha** (o total do progresso é ajustado).
 - **Validação na extração**:
   - arquivo curto demais, flags desconhecidas, `file_count = 0` ou contagem divergente do conteúdo → erro;
-  - na descompressão, o payload é limitado a 1 GiB (proteção contra bomba de descompressão);
+  - na descompressão, o payload (cru ou descompactado) é limitado a **5 GB** (`MAX_UNPACK_BYTES`, proteção contra bomba de descompressão);
+  - antes de extrair, o tamanho do `.bin` também é conferido contra **5 GB** em `batch.rs` (o lote é abortado com erro claro citando o arquivo);
   - cada registro precisa caber no payload (senão “envelope truncado”), nome precisa ser UTF-8 válido e passar por `sanitize_name`;
   - `SHA-256(data) != sha256` de qualquer arquivo → erro “arquivo corrompido ou adulterado” com o nome do arquivo;
   - sobras de bytes ao final do payload → erro.
@@ -55,7 +57,7 @@ offset  tamanho  campo
 ```
 
 - Ainda é reconhecido e extraído (1 arquivo, `total = 1`), mas o app não o gera mais no modo de conversão — versões atuais usam sempre o lote `EXTRBIN2`.
-- Validação: arquivo curto demais, magic errado, flags desconhecidas, cabeçalho/`name_len` truncado, nome inválido, descompressão limitada a `original_size + 1` bytes, `data.len() != original_size` e `SHA-256` divergente → erro.
+- Validação: arquivo curto demais, magic errado, flags desconhecidas, cabeçalho/`name_len` truncado, nome inválido, `original_size` acima de **5 GB** (`MAX_UNPACK_BYTES`), descompressão limitada a `original_size + 1` bytes, `data.len() != original_size` e `SHA-256` divergente → erro.
 
 Exemplo de envelope individual sem compressão:
 
@@ -112,7 +114,7 @@ Usado quando o arquivo não é envelope nem banco RIFF/WAVE. A ordem de tentativ
    - FLAC: `fLaC`; OGG: `OggS`; WAV: `RIFF....WAVE`;
    - MP4/M4A: `....ftypM4A ` / `M4B `; WMA/ASF: GUID `3026B2758E66CF11A6D900AA0062CE6C`.
 2. **`infer` restrito a áudio** (ex.: MP3 com ID3).
-3. **Invólucros de compressão comuns** — descompacta e refaz a detecção (até 2 níveis de aninhamento, limite de 512 MiB, saída vazia é descartada):
+3. **Invólucros de compressão comuns** — descompacta e refaz a detecção (até 2 níveis de aninhamento, limite de **5 GB**, saída vazia é descartada):
    - gzip (`1F 8B`), zlib (CM=8 e cabeçalho múltiplo de 31), zip (`PK\x03\x04`, usa o primeiro arquivo não-pasta), bzip2 (`BZh`), xz (`FD 37 7A 58 5A 00`).
 4. **`infer` geral** (imagens, documentos etc.), **exceto** MIME de arquivo compactado — se um gzip/zip/bzip2/xz não pôde ser descompactado até algo reconhecido, o arquivo é tratado como desconhecido em vez de ser salvo como se fosse o conteúdo original.
 5. **Desconhecido** → erro do item com os 16 primeiros bytes em hexadecimal (ex.: `formato não reconhecido (início em hex: 00 01 02 ...)`), e o lote continua nos demais arquivos.
@@ -140,7 +142,9 @@ O nome de saída é `<nome-sem-extensão>.<extensão detectada>` (ex.: `musica.b
 ## Decisões e limites
 
 - **Somente nível superior**: a listagem usa `read_dir` sem recursão; subpastas são ignoradas.
-- **Um `.bin` específico em vez do lote**: no modo de extração, se a origem tiver mais de um `.bin`, a UI lista os arquivos (`list_bin_files`) e permite escolher um só na lista ou pelo botão “Escolher .bin…” (seletor de arquivos filtrado por `.bin`); o backend valida o nome (nome simples, extensão `.bin`, existente na origem) e processa apenas ele, ignorando os demais.
+- **Ordenação numérica por ID**: `list_files` (usada no `Pack`, no `Extract` e por `list_bin_files`) ordena pelo primeiro número contínuo do nome sem a extensão (`u64` crescente, com ou sem zeros à esquerda); arquivos sem número ficam ao final em ordem alfabética e empates usam o nome completo em minúsculas. A ordem é preservada nos registros do `EXTRBIN2` e na lista de checkboxes da UI.
+- **Seleção múltipla de `.bin`**: no modo de extração, a UI lista os `.bin` da origem (`list_bin_files`) em checkboxes com “Marcar todos” e “Limpar”. Nenhum marcado = extrai todos em lote; um ou mais marcados = envia `selectedFiles` e extrai somente os escolhidos (a UI mostra “X de N selecionados — os demais serão ignorados”). O botão “Escolher .bin…” abre o seletor de arquivos filtrado por `.bin` e marca somente o escolhido. O backend valida todos os nomes (nome simples, extensão `.bin`, existentes na origem), deduplica sem diferenciar maiúsculas/minúsculas e aborta tudo se algum for inválido ou inexistente.
 - **Sem sobrescrita**: `unique_path` testa a existência e acrescenta ` (n)` antes da extensão (até 9999).
 - **Modo inverso só com envelope**: converter arquivos para `.bin` não reconstrói o banco RIFF/WAVE original; a ida e volta garantida é `pasta com arquivos → <pasta>.bin → arquivos originais` (todos byte a byte, conferidos por SHA-256).
-- **Limites de memória**: arquivos são lidos inteiros em memória no lote (adequado a lotes de áudio/documentos); o limite de descompactação do fallback é 512 MiB, o do envelope individual é `original_size + 1` e o do lote é 1 GiB.
+- **Limites de tamanho**: **5 GB para descompactar/extrair** (`MAX_UNPACK_BYTES`: fallback, `EXTRBIN1`, payload do `EXTRBIN2` e tamanho de cada `.bin` antes da extração) e **10 GB para compactar/converter** (`MAX_PACK_BYTES`: soma dos arquivos da origem antes de ler). Na UI, um `Alert` “Limites de tamanho” no card de modo mostra os dois limites e destaca o do modo selecionado no `Switch`, com quebra de linha para telas de até 360 px.
+- **Limites de memória**: arquivos são lidos inteiros em memória no lote (adequado a lotes de áudio/documentos); a descompressão do fallback, do envelope individual e do lote é limitada a 5 GB.
