@@ -63,13 +63,13 @@ Para testar só o frontend no navegador (sem os comandos Rust): `npm run dev`.
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-50 testes unitários cobrindo:
+54 testes unitários cobrindo:
 
 - `bin_format`: round-trip do envelope individual (`EXTRBIN1`) e do envelope de lote (`EXTRBIN2`, com vários arquivos, arquivo vazio, compressível e incompressível), sanitização de nomes (`../`, caminhos, caracteres inválidos no Windows) e rejeição de magic/flags/contagem/tamanho/SHA-256 inválidos;
 - `audio_bank`: detecção do banco RIFF/WAVE, deduplicação de offsets, recorte de cada WAV, rejeição de WAV truncado;
 - `fallback`: detecção de WAV/MP3/AAC/AMR/MIDI/AIFF/OGG/FLAC/WMA/M4A/PNG, descompactação de gzip, zlib, zip, bzip2 e xz;
 - `ffmpeg`: decodificação PCM real e mensagem de erro legível (esses dois testes são pulados automaticamente se o `ffmpeg` não estiver no PATH);
-- `batch`: round-trip completo `vários arquivos → um único .bin → vários arquivos`, pasta vazia sem gerar `.bin`, colisão no `.bin` gerado (`origem (1).bin`) e na extração (`arquivo (1).ext`), lote corrompido contado como uma falha, extração de banco sintético com offsets repetidos e padding, `.bin` de terceiros, erro por arquivo sem interromper o lote, validação de pastas e de subpastas ignoradas.
+- `batch`: round-trip completo `vários arquivos → um único .bin → vários arquivos`, pasta vazia sem gerar `.bin`, colisão no `.bin` gerado (`origem (1).bin`) e na extração (`arquivo (1).ext`), lote corrompido contado como uma falha, extração de banco sintético com offsets repetidos e padding, `.bin` de terceiros, erro por arquivo sem interromper o lote, escolha de um `.bin` específico (lista da origem, extração só dele, nome inexistente/inválido rejeitado), validação de pastas e de subpastas ignoradas.
 
 ### Teste opcional com o `VOICEALL.BIN` real
 
@@ -102,10 +102,14 @@ Saídas (dependendo do alvo configurado em `src-tauri/tauri.conf.json`):
 
 1. Selecione a **pasta de origem** e a **pasta de destino** (precisam ser diferentes).
 2. Escolha o modo no **Switch**:
-   - desligado (padrão): **Extrair `.bin` → original** — processa apenas arquivos `.bin` do nível superior da origem;
+   - desligado (padrão): **Extrair `.bin` → original** — processa os arquivos `.bin` do nível superior da origem;
    - ligado: **Converter para `.bin`** — empacota **todos** os arquivos do nível superior da origem em **um único `.bin`** chamado `<nome-da-pasta>.bin` (ex.: pasta `origem` → `origem.bin`). Para restaurar, use o modo de extração com esse `.bin` na origem.
-3. No modo de extração, se o `ffmpeg` estiver disponível, aparece a caixa **“Decodificar áudio para WAV PCM (via ffmpeg)”**: marcada, os WAVs ATRAC3+ de bancos de voz são convertidos para WAV PCM 16 bits (tocável em qualquer player); desmarcada, os WAVs originais são extraídos como estão.
-4. Clique em **Iniciar processamento** e acompanhe a barra de progresso. Ao final, um toast resume o resultado e os erros aparecem listados por arquivo.
+3. Ainda no modo de extração, o campo **“Arquivo .bin para extrair”** lista os `.bin` encontrados na pasta de origem:
+   - **Todos os N arquivos .bin (lote)** (padrão): extrai todos em lote;
+   - escolher um nome específico: extrai **somente** aquele `.bin` e ignora os demais. Quando há mais de um `.bin`, a UI avisa que o padrão é o lote e que a seleção de um item desconsidera os outros.
+   - Se a origem tiver apenas 1 `.bin`, ele já é o único item; se não tiver nenhum, a UI avisa.
+4. Se o `ffmpeg` estiver disponível, aparece também a caixa **“Decodificar áudio para WAV PCM (via ffmpeg)”**: marcada, os WAVs ATRAC3+ de bancos de voz são convertidos para WAV PCM 16 bits (tocável em qualquer player); desmarcada ou sem `ffmpeg`, os WAVs originais são extraídos como estão.
+5. Clique em **Iniciar processamento** e acompanhe a barra de progresso. Ao final, um toast resume o resultado e os erros aparecem listados por arquivo.
 
 Subpastas não são processadas. Arquivos existentes no destino nunca são sobrescritos: o app cria `nome (1).ext`, `nome (2).ext` etc. (o mesmo vale para o `.bin` gerado: `origem (1).bin`).
 

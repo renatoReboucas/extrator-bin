@@ -24,3 +24,9 @@ pub async fn process_batch(
 pub fn check_ffmpeg() -> bool {
     ffmpeg::is_available()
 }
+
+/// Lista os arquivos `.bin` do nível superior da pasta de origem.
+#[tauri::command]
+pub fn list_bin_files(source_dir: String) -> Vec<String> {
+    batch::list_bin_files(&source_dir)
+}

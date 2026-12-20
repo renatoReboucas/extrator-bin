@@ -10,7 +10,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::process_batch,
-            commands::check_ffmpeg
+            commands::check_ffmpeg,
+            commands::list_bin_files
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Extrator Bin");

@@ -63,8 +63,8 @@ extrator-bin/
 | `fallback.rs` | `detect_foreign(bytes)` → tenta assinaturas de áudio (MP3 frame sync, AAC ADTS, AMR, MIDI, AIFF, FLAC, OGG, WAV, M4A, WMA) e `infer`; se nada bater, descompacta gzip/zlib/zip/bzip2/xz (até 2 níveis, limite de 512 MiB) e tenta de novo; por fim `infer` para imagens/documentos etc. |
 | `ffmpeg.rs` | `is_available()` → testa `ffmpeg -version` sem abrir janela de console (`CREATE_NO_WINDOW`); `decode_to_pcm_wav(entrada, saída)` → grava em arquivo temporário e renomeia, devolvendo erro legível com o stderr do ffmpeg. |
 | `batch.rs` | Valida pastas (existem, não vazias, origem ≠ destino), lista arquivos do nível superior, classifica cada `.bin` (`Envelope(qtd)`, `Bank`, `Foreign`) ou, no modo `Pack`, cria um único `PackBundle` com todos os arquivos nomeado como `<pasta-de-origem>.bin`; processa item a item, evita sobrescrita com sufixo ` (n)`, coleta erros sem interromper o lote e emite `BatchProgress`. `BatchResult` inclui `output` (nome do `.bin` gerado) e `bundled` (quantos arquivos entraram nele). |
-| `commands.rs` | `#[tauri::command] process_batch(request, on_progress)` e `check_ffmpeg()`. |
-| `lib.rs` | `tauri::Builder` com `tauri_plugin_dialog` e os comandos registrados. |
+| `commands.rs` | `#[tauri::command] process_batch(request, on_progress)`, `check_ffmpeg()` e `list_bin_files(source_dir)` (lista os `.bin` do nível superior da origem para o seletor da UI). |
+| `lib.rs` | `tauri::Builder` com `tauri_plugin_dialog` e os comandos registrados (`process_batch`, `check_ffmpeg`, `list_bin_files`). |
 
 ### Decisão de tipo de `.bin` (modo extração)
 
@@ -76,6 +76,8 @@ lê os primeiros bytes do arquivo
 ```
 
 No modo `Pack`, todos os arquivos do nível superior viram um único job `JobKind::PackBundle`: a saída é um só `<nome-da-pasta-de-origem>.bin` no destino (`total = 1`; se a pasta estiver vazia, nenhum job é criado). Ao extrair esse `.bin`, `unpack_files` devolve todos os arquivos e cada um conta como uma saída no progresso. Se o lote não puder ser aberto (corrompido/truncado), conta como uma única falha e o total é ajustado.
+
+**Escolha de um `.bin` específico (modo extração):** `BatchRequest.selectedFile` é opcional. Quando preenchido, `batch::run` valida que é um nome simples terminado em `.bin` (sem `/`, `\` ou `..`) presente no nível superior da origem e filtra a lista para processar somente esse arquivo — os demais `.bin` da pasta são ignorados. Nome inválido ou inexistente aborta com erro claro antes de processar qualquer coisa. A UI obtém a lista pelo comando `list_bin_files` (mesma ordenação de `list_files`), mostra “Todos os N arquivos .bin (lote)” como opção padrão e avisa, quando N > 1, que o lote é o padrão e que escolher um item ignora os outros.
 
 ### Progresso e resultado
 
@@ -95,7 +97,7 @@ type BatchResult   = {
 
 ## Frontend
 
-- `App.tsx` concentra o estado: `sourceDir`, `destDir`, `mode` (`extract` | `pack`), `ffmpegAvailable`, `decodePcm`, `running`, `progress`, `errors`, `notes`. No modo `pack`, o toast de sucesso usa `bundled` e `output` (ex.: “4 arquivos convertidos em origem.bin”); falha na conversão vira um toast de erro específico.
+- `App.tsx` concentra o estado: `sourceDir`, `destDir`, `mode` (`extract` | `pack`), `ffmpegAvailable`, `decodePcm`, `running`, `progress`, `errors`, `notes`, `binFiles` e `selectedBin`. No modo `extract`, um efeito chama `list_bin_files` sempre que `sourceDir` muda (com flag de cancelamento para respostas fora de ordem) e zera a seleção; o `<select>` “Arquivo .bin para extrair” usa `<option value="">` para o lote e os nomes para seleção individual. No modo `pack`, o toast de sucesso usa `bundled` e `output` (ex.: “4 arquivos convertidos em origem.bin”); falha na conversão vira um toast de erro específico.
 - Ao abrir, chama `invoke("check_ffmpeg")` para habilitar (ou não) o checkbox de decodificação PCM.
 - Validações antes de chamar o backend: pastas preenchidas e diferentes — falhas viram `toast.error`.
 - Durante a execução: botão vira **Processando…** com `Loader2` girando; seletores, switch e checkbox ficam desabilitados; o card de progresso mostra barra determinada (`processed / total`), arquivo atual, contagem parcial de sucessos/erros (ou estado pulsante “Lendo a pasta de origem…” antes do primeiro evento).

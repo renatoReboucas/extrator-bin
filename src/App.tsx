@@ -118,6 +118,8 @@ export default function App() {
   const [progress, setProgress] = useState<BatchProgress | null>(null);
   const [errors, setErrors] = useState<FileError[]>([]);
   const [notes, setNotes] = useState<string[]>([]);
+  const [binFiles, setBinFiles] = useState<string[]>([]);
+  const [selectedBin, setSelectedBin] = useState("");
 
   const isPack = mode === "pack";
 
@@ -126,6 +128,30 @@ export default function App() {
       .then(setFfmpegAvailable)
       .catch(() => setFfmpegAvailable(false));
   }, []);
+
+  // Lista os `.bin` da origem para permitir escolher um único arquivo em vez do lote.
+  useEffect(() => {
+    if (isPack || !sourceDir) {
+      setBinFiles([]);
+      setSelectedBin("");
+      return;
+    }
+    let cancelado = false;
+    invoke<string[]>("list_bin_files", { sourceDir })
+      .then((arquivos) => {
+        if (cancelado) return;
+        setBinFiles(arquivos);
+        setSelectedBin("");
+      })
+      .catch(() => {
+        if (cancelado) return;
+        setBinFiles([]);
+        setSelectedBin("");
+      });
+    return () => {
+      cancelado = true;
+    };
+  }, [sourceDir, isPack]);
 
   async function pickFolder(title: string): Promise<string | null> {
     try {
@@ -179,6 +205,7 @@ export default function App() {
           destDir,
           mode,
           decodePcm: mode === "extract" ? decodePcm : false,
+          selectedFile: mode === "extract" && selectedBin ? selectedBin : null,
         },
         onProgress: channel,
       });
@@ -284,7 +311,7 @@ export default function App() {
           <CardDescription>
             {isPack
               ? "Empacota todos os arquivos da origem em um único .bin reversível, nomeado com o nome da pasta (nomes originais, SHA-256 e compressão automática)."
-              : "Extrai .bin do envelope do app (incluindo lotes com vários arquivos), bancos de voz RIFF/WAVE (ex.: VOICEALL.BIN) e .bin de terceiros reconhecidos por assinatura."}
+              : "Extrai .bin do envelope do app (incluindo lotes com vários arquivos), bancos de voz RIFF/WAVE (ex.: VOICEALL.BIN) e .bin de terceiros reconhecidos por assinatura. Se a origem tiver vários .bin, você pode extrair todos em lote ou escolher apenas um."}
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4">
@@ -302,6 +329,45 @@ export default function App() {
               aria-label="Alternar entre extrair e converter para .bin"
             />
           </div>
+
+          {!isPack && (
+            <div className="grid gap-2 rounded-lg border p-3 sm:p-4">
+              <Label htmlFor="bin-select">Arquivo .bin para extrair</Label>
+              <select
+                id="bin-select"
+                value={selectedBin}
+                onChange={(event) => setSelectedBin(event.target.value)}
+                disabled={running || !sourceDir || binFiles.length === 0}
+                title={
+                  binFiles.length > 1 && selectedBin === ""
+                    ? "Todos os arquivos .bin da pasta serão extraídos em lote"
+                    : undefined
+                }
+                className="h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <option value="">
+                  {binFiles.length > 0
+                    ? `Todos os ${binFiles.length} ${plural(binFiles.length, "arquivo .bin", "arquivos .bin")} (lote)`
+                    : "Nenhum arquivo .bin encontrado"}
+                </option>
+                {binFiles.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+              <p className="text-xs break-words text-muted-foreground">
+                {!sourceDir && "Selecione a pasta de origem para listar os arquivos .bin disponíveis."}
+                {sourceDir && binFiles.length === 0 &&
+                  "Nenhum arquivo .bin encontrado diretamente na pasta de origem."}
+                {sourceDir && binFiles.length === 1 && "Há apenas 1 arquivo .bin na origem; ele será extraído."}
+                {sourceDir && binFiles.length > 1 && selectedBin === "" &&
+                  `Há ${binFiles.length} arquivos .bin na origem e todos serão extraídos em lote por padrão. Se quiser extrair somente um, escolha-o na lista acima — os demais serão ignorados.`}
+                {selectedBin !== "" &&
+                  `Somente "${selectedBin}" será extraído; os demais .bin da pasta de origem serão ignorados.`}
+              </p>
+            </div>
+          )}
 
           {!isPack && (
             <div className="flex items-start gap-3 rounded-lg border p-3 sm:p-4">

@@ -21,6 +21,10 @@ pub struct BatchRequest {
     pub mode: Mode,
     #[serde(default)]
     pub decode_pcm: bool,
+    /// Nome de um `.bin` específico da pasta de origem (só no modo extração).
+    /// `None` ou vazio processa todos os `.bin` da pasta em lote.
+    #[serde(default)]
+    pub selected_file: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -111,7 +115,17 @@ pub fn run(
         bail!("a pasta de destino precisa ser diferente da pasta de origem");
     }
 
-    let files = list_files(&source)?;
+    let mut files = list_files(&source)?;
+    if request.mode == Mode::Extract {
+        if let Some(selecionado) = request
+            .selected_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|nome| !nome.is_empty())
+        {
+            files = vec![selecionar_arquivo(&files, selecionado)?];
+        }
+    }
     let jobs = plan_jobs(files, request.mode, &source);
     let total: usize = jobs.iter().map(Job::outputs).sum();
 
@@ -350,6 +364,47 @@ fn escrever_arquivo(path: &Path, dados: &[u8]) -> Result<()> {
     fs::write(path, dados).with_context(|| format!("não foi possível escrever {}", path.display()))
 }
 
+/// Lista os nomes dos `.bin` do nível superior de `source_dir`, ordenados.
+/// Usada pela UI para o seletor de um `.bin` específico.
+pub fn list_bin_files(source_dir: &str) -> Vec<String> {
+    let dir = source_dir.trim();
+    if dir.is_empty() {
+        return Vec::new();
+    }
+    let Ok(files) = list_files(Path::new(dir)) else {
+        return Vec::new();
+    };
+    files
+        .into_iter()
+        .filter_map(|path| path.file_name().map(|nome| nome.to_string_lossy().to_string()))
+        .filter(|nome| nome.to_lowercase().ends_with(".bin"))
+        .collect()
+}
+
+/// Valida o nome escolhido na UI e devolve o caminho correspondente na origem.
+fn selecionar_arquivo(files: &[PathBuf], selecionado: &str) -> Result<PathBuf> {
+    let nome_simples = Path::new(selecionado)
+        .file_name()
+        .and_then(|nome| nome.to_str())
+        == Some(selecionado)
+        && !selecionado.contains(['/', '\\']);
+    if !nome_simples || !selecionado.to_lowercase().ends_with(".bin") {
+        bail!("arquivo .bin selecionado inválido: {selecionado}");
+    }
+    let alvo = selecionado.to_lowercase();
+    files
+        .iter()
+        .find(|path| {
+            path.file_name()
+                .map(|nome| nome.to_string_lossy().to_lowercase() == alvo)
+                .unwrap_or(false)
+        })
+        .cloned()
+        .ok_or_else(|| {
+            anyhow!("arquivo .bin selecionado não encontrado na pasta de origem: {selecionado}")
+        })
+}
+
 /// Lista apenas arquivos do nível superior da pasta, ordenados por nome.
 fn list_files(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut files: Vec<PathBuf> = fs::read_dir(dir)
@@ -475,6 +530,14 @@ mod tests {
             dest_dir: dest.to_string_lossy().to_string(),
             mode,
             decode_pcm: false,
+            selected_file: None,
+        }
+    }
+
+    fn request_com_bin(source: &Path, dest: &Path, selecionado: &str) -> BatchRequest {
+        BatchRequest {
+            selected_file: Some(selecionado.to_string()),
+            ..request(source, dest, Mode::Extract)
         }
     }
 
@@ -739,6 +802,102 @@ mod tests {
     }
 
     #[test]
+    fn list_bin_files_lista_somente_bin_do_nivel_superior() {
+        let dir = tempfile::tempdir().unwrap();
+        let origem = dir.path().join("origem");
+        fs::create_dir_all(origem.join("sub")).unwrap();
+        fs::write(origem.join("b.BIN"), b"x").unwrap();
+        fs::write(origem.join("a.bin"), b"x").unwrap();
+        fs::write(origem.join("nota.txt"), b"x").unwrap();
+        fs::write(origem.join("sub").join("c.bin"), b"x").unwrap();
+
+        let lista = list_bin_files(&origem.to_string_lossy());
+        assert_eq!(lista, vec!["a.bin".to_string(), "b.BIN".to_string()]);
+        assert!(list_bin_files("").is_empty());
+        assert!(list_bin_files(&dir.path().join("nao_existe").to_string_lossy()).is_empty());
+    }
+
+    #[test]
+    fn extrai_somente_o_bin_selecionado() {
+        let dir = tempfile::tempdir().unwrap();
+        let origem = dir.path().join("origem");
+        let destino = dir.path().join("destino");
+        fs::create_dir_all(&origem).unwrap();
+        fs::write(
+            origem.join("a_um.bin"),
+            bin_format::pack("um.txt", b"conteudo um").unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            origem.join("b_dois.bin"),
+            bin_format::pack("dois.txt", b"conteudo dois").unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            origem.join("c_tres.bin"),
+            bin_format::pack("tres.txt", b"conteudo tres").unwrap(),
+        )
+        .unwrap();
+
+        let resultado = run(&request_com_bin(&origem, &destino, "b_dois.bin"), |_| {}).unwrap();
+        assert_eq!((resultado.total, resultado.successes, resultado.failed), (1, 1, 0));
+        assert_eq!(fs::read(destino.join("dois.txt")).unwrap(), b"conteudo dois");
+        assert!(!destino.join("um.txt").exists());
+        assert!(!destino.join("tres.txt").exists());
+
+        // comparação de nome sem diferenciar maiúsculas/minúsculas
+        let outro = dir.path().join("outro");
+        let r2 = run(&request_com_bin(&origem, &outro, "B_DOIS.BIN"), |_| {}).unwrap();
+        assert_eq!((r2.total, r2.successes, r2.failed), (1, 1, 0));
+        assert_eq!(fs::read(outro.join("dois.txt")).unwrap(), b"conteudo dois");
+    }
+
+    #[test]
+    fn bin_selecionado_tambem_pode_ser_lote_ou_banco() {
+        let dir = tempfile::tempdir().unwrap();
+        let origem = dir.path().join("origem");
+        let destino = dir.path().join("destino");
+        fs::create_dir_all(&origem).unwrap();
+        let pacote = bin_format::pack_bundle(&[
+            ("x.txt".to_string(), b"x".to_vec()),
+            ("y.txt".to_string(), b"y".to_vec()),
+        ])
+        .unwrap();
+        fs::write(origem.join("lote.bin"), pacote).unwrap();
+        fs::write(origem.join("banco.bin"), banco_sintetico()).unwrap();
+
+        let resultado = run(&request_com_bin(&origem, &destino, "lote.bin"), |_| {}).unwrap();
+        assert_eq!((resultado.total, resultado.successes, resultado.failed), (2, 2, 0));
+        assert!(destino.join("x.txt").exists() && destino.join("y.txt").exists());
+        assert!(!destino.join("banco_001.wav").exists());
+    }
+
+    #[test]
+    fn bin_selecionado_invalido_ou_inexistente_gera_erro() {
+        let dir = tempfile::tempdir().unwrap();
+        let origem = dir.path().join("origem");
+        let destino = dir.path().join("destino");
+        fs::create_dir_all(&origem).unwrap();
+        fs::create_dir_all(origem.join("sub")).unwrap();
+        fs::write(origem.join("a.bin"), bin_format::pack("a.txt", b"a").unwrap()).unwrap();
+        fs::write(origem.join("sub").join("oculto.bin"), bin_format::pack("o.txt", b"o").unwrap()).unwrap();
+        fs::write(origem.join("nota.txt"), b"texto").unwrap();
+
+        let inexistente = run(&request_com_bin(&origem, &destino, "nao_existe.bin"), |_| {})
+            .unwrap_err()
+            .to_string();
+        assert!(inexistente.contains("não encontrado"), "erro: {inexistente}");
+
+        for invalido in ["../fora.bin", "sub/oculto.bin", "sub\\oculto.bin", "nota.txt", "C:\\a.bin"] {
+            let erro = run(&request_com_bin(&origem, &destino, invalido), |_| {})
+                .unwrap_err()
+                .to_string();
+            assert!(erro.contains("inválido"), "entrada {invalido}: {erro}");
+        }
+        assert_eq!(fs::read_dir(&destino).unwrap().count(), 0);
+    }
+
+    #[test]
     fn valida_pastas_iguais_e_origem_inexistente() {
         let dir = tempfile::tempdir().unwrap();
         let origem = dir.path().join("origem");
@@ -751,6 +910,7 @@ mod tests {
             dest_dir: origem.to_string_lossy().to_string(),
             mode: Mode::Pack,
             decode_pcm: false,
+            selected_file: None,
         };
         assert!(run(&vazio, |_| {}).is_err());
     }
@@ -772,6 +932,7 @@ mod tests {
             dest_dir: destino.to_string_lossy().to_string(),
             mode: Mode::Extract,
             decode_pcm: usar_ffmpeg,
+            selected_file: None,
         };
         let resultado = run(&req, |_| {}).unwrap();
         assert_eq!((resultado.total, resultado.successes, resultado.failed), (259, 259, 0), "{:?}", resultado.errors);
