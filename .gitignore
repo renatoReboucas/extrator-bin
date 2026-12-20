@@ -1,0 +1,19 @@
+# Dependências e build do frontend
+node_modules/
+dist/
+*.local
+
+# Build do Tauri/Rust
+src-tauri/target/
+src-tauri/gen/
+
+# Ambiente e editores
+.env
+.env.*
+!.env.example
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.log
+.DS_Store
+Thumbs.db

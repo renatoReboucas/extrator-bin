@@ -1,0 +1,29 @@
+[package]
+name = "extrator-bin"
+version = "0.1.0"
+description = "Extrai e converte arquivos .bin em lote"
+authors = ["rebou"]
+edition = "2021"
+
+[lib]
+name = "extrator_bin_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+flate2 = "1"
+sha2 = "0.10"
+infer = "0.19"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+bzip2 = "0.4"
+xz2 = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
