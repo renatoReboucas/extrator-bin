@@ -370,54 +370,6 @@ export default function App() {
             disabled={running}
             onPick={() => handlePick(true)}
           />
-          <FolderField
-            id="dest-dir"
-            label="Pasta de destino"
-            value={destDir}
-            placeholder="Selecione a pasta onde os arquivos serão salvos"
-            disabled={running}
-            onPick={() => handlePick(false)}
-          />
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Modo de operação</CardTitle>
-          <CardDescription>
-            {isPack
-              ? "Empacota todos os arquivos da origem em um único .bin reversível, nomeado com o nome da pasta (nomes originais, SHA-256 e compressão automática), em ordem numérica por ID."
-              : "Extrai .bin do envelope do app (incluindo lotes com vários arquivos), bancos de voz RIFF/WAVE (ex.: VOICEALL.BIN) e .bin de terceiros reconhecidos por assinatura. Se a origem tiver vários .bin, o padrão é extrair todos em lote; para escolher quais, marque-os na lista “Arquivos .bin para extrair” ou use “Escolher .bin…” para selecionar um arquivo específico."}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-4">
-          <div className="flex items-center justify-between gap-3 rounded-lg border p-3 sm:gap-4 sm:p-4">
-            <div className="min-w-0">
-              <p className="text-sm font-medium">{isPack ? "Converter para .bin" : "Extrair .bin → original"}</p>
-              <p className="text-xs text-muted-foreground">
-                {isPack ? "Modo inverso ativado — tudo em um único .bin" : "Modo padrão ativado"}
-              </p>
-            </div>
-            <Switch
-              checked={isPack}
-              onCheckedChange={(checked) => setMode(checked ? "pack" : "extract")}
-              disabled={running}
-              aria-label="Alternar entre extrair e converter para .bin"
-            />
-          </div>
-
-          <Alert className="min-w-0">
-            <Info />
-            <AlertTitle>Limites de tamanho</AlertTitle>
-            <AlertDescription className="w-full min-w-0 text-xs break-words">
-              <p className={!isPack ? "font-semibold text-foreground" : "opacity-60"}>
-                Extrair/descompactar: até 5 GB por arquivo .bin{!isPack ? " (modo atual)." : "."}
-              </p>
-              <p className={isPack ? "font-semibold text-foreground" : "opacity-60"}>
-                Compactar/converter: até 10 GB no total{isPack ? " (modo atual)." : "."}
-              </p>
-            </AlertDescription>
-          </Alert>
 
           {!isPack && (
             <div className="grid min-w-0 gap-2 rounded-lg border p-3 sm:p-4">
@@ -512,6 +464,55 @@ export default function App() {
               </p>
             </div>
           )}
+
+          <FolderField
+            id="dest-dir"
+            label="Pasta de destino"
+            value={destDir}
+            placeholder="Selecione a pasta onde os arquivos serão salvos"
+            disabled={running}
+            onPick={() => handlePick(false)}
+          />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Modo de operação</CardTitle>
+          <CardDescription>
+            {isPack
+              ? "Empacota todos os arquivos da origem em um único .bin reversível, nomeado com o nome da pasta (nomes originais, SHA-256 e compressão automática), em ordem numérica por ID."
+              : "Extrai .bin do envelope do app (incluindo lotes com vários arquivos), bancos de voz RIFF/WAVE (ex.: VOICEALL.BIN) e .bin de terceiros reconhecidos por assinatura. Se a origem tiver vários .bin, o padrão é extrair todos em lote; para escolher quais, marque-os na lista “Arquivos .bin para extrair” ou use “Escolher .bin…” para selecionar um arquivo específico."}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-4">
+          <div className="flex items-center justify-between gap-3 rounded-lg border p-3 sm:gap-4 sm:p-4">
+            <div className="min-w-0">
+              <p className="text-sm font-medium">{isPack ? "Converter para .bin" : "Extrair .bin → original"}</p>
+              <p className="text-xs text-muted-foreground">
+                {isPack ? "Modo inverso ativado — tudo em um único .bin" : "Modo padrão ativado"}
+              </p>
+            </div>
+            <Switch
+              checked={isPack}
+              onCheckedChange={(checked) => setMode(checked ? "pack" : "extract")}
+              disabled={running}
+              aria-label="Alternar entre extrair e converter para .bin"
+            />
+          </div>
+
+          <Alert className="min-w-0">
+            <Info />
+            <AlertTitle>Limites de tamanho</AlertTitle>
+            <AlertDescription className="w-full min-w-0 text-xs break-words">
+              <p className={!isPack ? "font-semibold text-foreground" : "opacity-60"}>
+                Extrair/descompactar: até 5 GB por arquivo .bin{!isPack ? " (modo atual)." : "."}
+              </p>
+              <p className={isPack ? "font-semibold text-foreground" : "opacity-60"}>
+                Compactar/converter: até 10 GB no total{isPack ? " (modo atual)." : "."}
+              </p>
+            </AlertDescription>
+          </Alert>
 
           {!isPack && (
             <div className="flex items-start gap-3 rounded-lg border p-3 sm:p-4">
