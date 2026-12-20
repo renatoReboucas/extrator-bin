@@ -113,6 +113,16 @@ Saídas (dependendo do alvo configurado em `src-tauri/tauri.conf.json`):
 
 Subpastas não são processadas. Arquivos existentes no destino nunca são sobrescritos: o app cria `nome (1).ext`, `nome (2).ext` etc. (o mesmo vale para o `.bin` gerado: `origem (1).bin`).
 
+### Posso renomear um `.bin` manualmente?
+
+Sim. Renomeie no Explorer mantendo a extensão `.bin` e o arquivo no nível superior da pasta de origem.
+
+- Envelopes do app (`EXTRBIN1`/`EXTRBIN2`): os nomes internos ficam preservados; renomear o `.bin` não altera os arquivos extraídos.
+- Banco de voz (ex.: `VOICEALL.BIN`): o nome do `.bin` define o prefixo dos WAVs (`MEU.bin` → `MEU_001.wav`…).
+- `.bin` de terceiros: o nome vira a base da saída; a extensão real vem do conteúdo.
+- Sem extensão `.bin`, o modo de extração ignora o arquivo.
+- No modo Pack, o nome do `.bin` gerado vem do nome da pasta de origem, não do arquivo renomeado.
+
 A ordenação dos arquivos usa o primeiro número contínuo do nome (sem a extensão), por exemplo `1.wav`, `2.wav`, `003.wav`, `10.wav`, `VOICEALL_002.wav`; arquivos sem número ficam ao final, em ordem alfabética. No modo de conversão, IDs duplicados ou lacunas na sequência geram avisos (sem bloquear). Arquivos `.bin` acima de 5 GB não são extraídos, e pastas cujos arquivos somam mais de 10 GB não são convertidas.
 
 ## Documentação
