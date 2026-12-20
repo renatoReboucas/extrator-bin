@@ -4,7 +4,7 @@ Aplicativo desktop para Windows (Tauri v2 + Rust + React/TypeScript + shadcn/ui)
 
 - **Extrai lotes de `.bin` → formato original** (modo padrão):
   - envelopes criados pelo próprio app (`EXTRBIN1` individual e `EXTRBIN2` de lote — descompacta e confere SHA-256 de cada arquivo);
-  - bancos de voz RIFF/WAVE como o `VOICEALL.BIN` (tabela de offsets + WAVs ATRAC3plus) — com opção de decodificar para WAV PCM usando o `ffmpeg`, se ele estiver no PATH;
+  - bancos de voz RIFF/WAVE como o `VOICEALL.BIN` (tabela de offsets + WAVs ATRAC3plus); o backend ainda suporta decodificação para WAV PCM via `ffmpeg` quando `decodePcm` é enviado;
   - `.bin` de terceiros reconhecidos por assinatura (`infer` + assinaturas de áudio) ou embrulhados em gzip/zlib/zip/bzip2/xz.
 - **Converte todos os arquivos → um único `.bin`** (modo inverso): empacota todos os arquivos do nível superior da pasta de origem em **um só `.bin`**, em **ordem numérica por ID** no nome do arquivo (envelope de lote `EXTRBIN2` com nomes originais, tamanhos, SHA-256 de cada arquivo e compressão deflate automática quando compensa). Ao extrair esse `.bin`, todos os arquivos originais são restaurados.
 
@@ -100,17 +100,15 @@ Saídas (dependendo do alvo configurado em `src-tauri/tauri.conf.json`):
 
 ## Uso
 
-1. Selecione a **pasta de origem** e a **pasta de destino** (precisam ser diferentes).
-2. Escolha o modo no **Switch**:
+1. Em **Pasta de origem**, clique em **Selecionar** e escolha:
+   - **Selecionar pasta**: extrai todos os `.bin` do nível superior da pasta em lote (ou empacota todos os arquivos, no modo de conversão);
+   - **Selecionar arquivo .bin**: no modo de extração, processa **somente** esse `.bin`; o campo mostra o caminho do arquivo escolhido. Escolher uma pasta depois volta para o lote.
+2. Selecione a **pasta de destino** (precisa ser diferente da pasta de origem).
+3. Escolha o modo no **Switch**:
    - desligado (padrão): **Extrair `.bin` → original** — processa os arquivos `.bin` do nível superior da origem;
    - ligado: **Converter para `.bin`** — empacota **todos** os arquivos do nível superior da origem em **um único `.bin`** chamado `<nome-da-pasta>.bin` (ex.: pasta `origem` → `origem.bin`), em ordem numérica por ID. Para restaurar, use o modo de extração com esse `.bin` na origem.
    - O card de modo mostra os limites: **até 5 GB para extrair/descompactar** e **até 10 GB para compactar/converter**, destacando o limite do modo atual.
-3. Ainda no modo de extração, a lista com checkboxes **“Arquivos .bin para extrair”** mostra os `.bin` encontrados na pasta de origem, em ordem numérica por ID:
-   - **Nenhum marcado (padrão)**: extrai **todos** os `.bin` da pasta em lote;
-   - marcar um ou mais `.bin` (ou usar **“Marcar todos”** / **“Limpar”**): extrai **somente** os marcados e ignora os demais; a UI mostra a contagem (ex.: “2 de 5 selecionados — os demais serão ignorados”);
-   - **“Escolher .bin…”** abre o seletor de arquivos filtrado por `.bin`, define a pasta de origem como a pasta do arquivo e marca somente ele;
-   - se não houver `.bin` na origem, a UI avisa. A seleção é limpa ao trocar de pasta ou de modo.
-4. Se o `ffmpeg` estiver disponível, aparece também a caixa **“Decodificar áudio para WAV PCM (via ffmpeg)”**: marcada, os WAVs ATRAC3+ de bancos de voz são convertidos para WAV PCM 16 bits (tocável em qualquer player); desmarcada ou sem `ffmpeg`, os WAVs originais são extraídos como estão.
+4. WAVs ATRAC3+ de bancos de voz sem decodificação exigem um player compatível (ex.: vgmstream/foobar2000 com plugin, ou o próprio ffmpeg) para tocar.
 5. Clique em **Iniciar processamento** e acompanhe a barra de progresso. Ao final, um toast resume o resultado e os erros aparecem listados por arquivo.
 
 Subpastas não são processadas. Arquivos existentes no destino nunca são sobrescritos: o app cria `nome (1).ext`, `nome (2).ext` etc. (o mesmo vale para o `.bin` gerado: `origem (1).bin`).

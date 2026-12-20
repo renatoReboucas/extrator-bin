@@ -92,7 +92,7 @@ O `VOICEALL.BIN` analisado (9.986.048 bytes) tem esta estrutura:
 - **Recorte de cada WAV** (`audio_bank::wav_slice`): `tamanho = 8 + u32_le(offset + 4)` (tamanho RIFF + 8 bytes de `RIFF`/`size`), recortando exatamente o arquivo embutido, sem o padding.
 - **Conteúdo dos WAVs**: `WAVE_FORMAT_EXTENSIBLE` (`fmt` tag `0xFFFE`), 44,1 kHz, 253 mono e 6 estéreo, `blockAlign` 376, `avgBytesPerSec` 8096, com chunks `fmt `, `fact` e `data`; GUID `E923AABF-CB58-4471-A119-FFFA01E4CE62` = **ATRAC3plus** (Sony). Duração total ≈ 19,6 min (0,317 s a 23,41 s por voz).
 - **Nomes de saída**: `<nome-do-bin-sem-extensão>_NNN.wav`, numerados a partir de `001` na ordem crescente de offset (ex.: `VOICEALL_001.wav` … `VOICEALL_259.wav`). Cada WAV conta como um item no progresso.
-- **Decodificação opcional para WAV PCM**: se o `ffmpeg` estiver no PATH e a caixa estiver marcada, cada WAV é gravado num temporário e convertido com:
+- **Decodificação opcional para WAV PCM**: o backend mantém a opção via `decodePcm: true`, mas a UI atual não exibe a caixa e envia `decodePcm: false`. Quando habilitada e com `ffmpeg` no PATH, cada WAV é gravado num temporário e convertido com:
 
   ```text
   ffmpeg -v error -y -i <temporario.wav> -vn -c:a pcm_s16le -f wav <saida.wav>
@@ -130,7 +130,7 @@ O nome de saída é `<nome-sem-extensão>.<extensão detectada>` (ex.: `musica.b
 | Crate | Uso |
 | --- | --- |
 | `tauri` 2 + `tauri-build` 2 | framework desktop, IPC, `Channel` de progresso |
-| `tauri-plugin-dialog` 2 | diálogo nativo de seleção de pasta |
+| `tauri-plugin-dialog` 2 | diálogo nativo de seleção de pasta ou de arquivo `.bin` |
 | `serde` / `serde_json` | serialização de `BatchRequest`/`BatchProgress`/`BatchResult` |
 | `anyhow` | erros com contexto (`{erro:#}` mostra a cadeia completa) |
 | `flate2` | deflate do envelope e descompressão gzip/zlib no fallback |
@@ -142,8 +142,8 @@ O nome de saída é `<nome-sem-extensão>.<extensão detectada>` (ex.: `musica.b
 ## Decisões e limites
 
 - **Somente nível superior**: a listagem usa `read_dir` sem recursão; subpastas são ignoradas.
-- **Ordenação numérica por ID**: `list_files` (usada no `Pack`, no `Extract` e por `list_bin_files`) ordena pelo primeiro número contínuo do nome sem a extensão (`u64` crescente, com ou sem zeros à esquerda); arquivos sem número ficam ao final em ordem alfabética e empates usam o nome completo em minúsculas. A ordem é preservada nos registros do `EXTRBIN2` e na lista de checkboxes da UI.
-- **Seleção múltipla de `.bin`**: no modo de extração, a UI lista os `.bin` da origem (`list_bin_files`) em checkboxes com “Marcar todos” e “Limpar”. Nenhum marcado = extrai todos em lote; um ou mais marcados = envia `selectedFiles` e extrai somente os escolhidos (a UI mostra “X de N selecionados — os demais serão ignorados”). O botão “Escolher .bin…” abre o seletor de arquivos filtrado por `.bin` e marca somente o escolhido. O backend valida todos os nomes (nome simples, extensão `.bin`, existentes na origem), deduplica sem diferenciar maiúsculas/minúsculas e aborta tudo se algum for inválido ou inexistente.
+- **Ordenação numérica por ID**: `list_files` (usada no `Pack`, no `Extract` e por `list_bin_files`) ordena pelo primeiro número contínuo do nome sem a extensão (`u64` crescente, com ou sem zeros à esquerda); arquivos sem número ficam ao final em ordem alfabética e empates usam o nome completo em minúsculas. A ordem é preservada nos registros do `EXTRBIN2` e na lista de arquivos processados.
+- **Seleção de um `.bin` ou da pasta**: no modo de extração, o botão “Selecionar” de “Pasta de origem” abre um menu com “Selecionar pasta” (processa todos os `.bin` em lote) e “Selecionar arquivo .bin” (abre o seletor nativo filtrado por `.bin`, mostra o caminho no campo e envia `selectedFiles: [nome]`, extraindo apenas esse arquivo). O backend valida todos os nomes (nome simples, extensão `.bin`, existentes na origem), deduplica sem diferenciar maiúsculas/minúsculas e aborta tudo se algum for inválido ou inexistente. A UI não exibe mais checkboxes nem bloco separado de arquivos `.bin`; no modo `pack`, a origem sempre usa a pasta com todos os arquivos.
 - **Sem sobrescrita**: `unique_path` testa a existência e acrescenta ` (n)` antes da extensão (até 9999).
 - **Modo inverso só com envelope**: converter arquivos para `.bin` não reconstrói o banco RIFF/WAVE original; a ida e volta garantida é `pasta com arquivos → <pasta>.bin → arquivos originais` (todos byte a byte, conferidos por SHA-256).
 - **Limites de tamanho**: **5 GB para descompactar/extrair** (`MAX_UNPACK_BYTES`: fallback, `EXTRBIN1`, payload do `EXTRBIN2` e tamanho de cada `.bin` antes da extração) e **10 GB para compactar/converter** (`MAX_PACK_BYTES`: soma dos arquivos da origem antes de ler). Na UI, um `Alert` “Limites de tamanho” no card de modo mostra os dois limites e destaca o do modo selecionado no `Switch`, com quebra de linha para telas de até 360 px.

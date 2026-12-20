@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   CheckCircle2,
+  ChevronDown,
   FileSearch,
   FolderOpen,
   Info,
@@ -23,7 +24,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
@@ -79,9 +79,39 @@ type FolderFieldProps = {
   placeholder: string;
   disabled: boolean;
   onPick: () => void;
+  onPickBin?: () => void;
 };
 
-function FolderField({ id, label, value, placeholder, disabled, onPick }: FolderFieldProps) {
+function FolderField({
+  id,
+  label,
+  value,
+  placeholder,
+  disabled,
+  onPick,
+  onPickBin,
+}: FolderFieldProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    function handlePointerDown(event: PointerEvent) {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setMenuOpen(false);
+    }
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [menuOpen]);
+
   return (
     <div className="grid min-w-0 gap-2">
       <Label htmlFor={id}>{label}</Label>
@@ -95,15 +125,65 @@ function FolderField({ id, label, value, placeholder, disabled, onPick }: Folder
           disabled={disabled}
           className="min-w-0 text-ellipsis"
         />
-        <Button
-          variant="outline"
-          onClick={onPick}
-          disabled={disabled}
-          className="w-full shrink-0 sm:w-auto"
-        >
-          <FolderOpen />
-          Selecionar
-        </Button>
+        {onPickBin ? (
+          <div className="relative shrink-0" ref={menuRef}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setMenuOpen((aberto) => !aberto)}
+              disabled={disabled}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              className="w-full sm:w-auto"
+            >
+              <FolderOpen />
+              Selecionar
+              <ChevronDown className="size-4 opacity-60" />
+            </Button>
+            {menuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 z-20 mt-1 w-full rounded-md border bg-popover p-1 text-popover-foreground shadow-md sm:w-56"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent hover:text-accent-foreground"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onPick();
+                  }}
+                >
+                  <FolderOpen className="size-4" />
+                  Selecionar pasta
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent hover:text-accent-foreground"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onPickBin();
+                  }}
+                >
+                  <FileSearch className="size-4" />
+                  Selecionar arquivo .bin
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={onPick}
+            disabled={disabled}
+            className="w-full shrink-0 sm:w-auto"
+          >
+            <FolderOpen />
+            Selecionar
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -111,57 +191,23 @@ function FolderField({ id, label, value, placeholder, disabled, onPick }: Folder
 
 export default function App() {
   const [sourceDir, setSourceDir] = useState("");
+  const [sourceFile, setSourceFile] = useState<string | null>(null);
   const [destDir, setDestDir] = useState("");
   const [mode, setMode] = useState<Mode>("extract");
-  const [ffmpegAvailable, setFfmpegAvailable] = useState<boolean | null>(null);
-  const [decodePcm, setDecodePcm] = useState(false);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<BatchProgress | null>(null);
   const [errors, setErrors] = useState<FileError[]>([]);
   const [notes, setNotes] = useState<string[]>([]);
-  const [binFiles, setBinFiles] = useState<string[]>([]);
   const [selectedBins, setSelectedBins] = useState<string[]>([]);
-  // Guarda o `.bin` escolhido pelo seletor de arquivos enquanto a pasta é carregada.
-  const pendingBinRef = useRef<string | null>(null);
 
   const isPack = mode === "pack";
 
   useEffect(() => {
-    invoke<boolean>("check_ffmpeg")
-      .then(setFfmpegAvailable)
-      .catch(() => setFfmpegAvailable(false));
-  }, []);
-
-  // Lista os `.bin` da origem (em ordem numérica) para permitir selecionar quais extrair.
-  useEffect(() => {
-    if (isPack || !sourceDir) {
-      pendingBinRef.current = null;
-      setBinFiles([]);
+    if (isPack) {
+      setSourceFile(null);
       setSelectedBins([]);
-      return;
     }
-    let cancelado = false;
-    invoke<string[]>("list_bin_files", { sourceDir })
-      .then((arquivos) => {
-        if (cancelado) return;
-        setBinFiles(arquivos);
-        const preferido = pendingBinRef.current;
-        pendingBinRef.current = null;
-        const escolhido = preferido
-          ? arquivos.find((item) => item.toLowerCase() === preferido.toLowerCase())
-          : undefined;
-        setSelectedBins(escolhido ? [escolhido] : []);
-      })
-      .catch(() => {
-        if (cancelado) return;
-        pendingBinRef.current = null;
-        setBinFiles([]);
-        setSelectedBins([]);
-      });
-    return () => {
-      cancelado = true;
-    };
-  }, [sourceDir, isPack]);
+  }, [isPack]);
 
   async function pickFolder(title: string): Promise<string | null> {
     try {
@@ -181,7 +227,7 @@ export default function App() {
     const selected = await pickFolder(title);
     if (!selected) return;
     if (source) {
-      pendingBinRef.current = null;
+      setSourceFile(null);
       setSelectedBins([]);
       setSourceDir(selected);
     } else {
@@ -219,36 +265,15 @@ export default function App() {
       return;
     }
 
-    if (dir === sourceDir) {
-      try {
-        const arquivos = await invoke<string[]>("list_bin_files", { sourceDir });
-        const escolhido = arquivos.find((item) => item.toLowerCase() === name.toLowerCase());
-        setBinFiles(arquivos);
-        setSelectedBins(escolhido ? [escolhido] : []);
-      } catch {
-        setSelectedBins([name]);
-      }
-      return;
-    }
-    pendingBinRef.current = name;
-    setSelectedBins([]);
+    setSourceFile(selected);
     setSourceDir(dir);
-  }
-
-  function toggleBin(name: string, marcado: boolean) {
-    setSelectedBins((atuais) => {
-      const chave = name.toLowerCase();
-      if (marcado) {
-        return atuais.some((item) => item.toLowerCase() === chave) ? atuais : [...atuais, name];
-      }
-      return atuais.filter((item) => item.toLowerCase() !== chave);
-    });
+    setSelectedBins([name]);
   }
 
   async function handleStart() {
     if (!sourceDir || !destDir) {
-      toast.error("Selecione as duas pastas", {
-        description: "Informe a pasta de origem e a pasta de destino.",
+      toast.error("Selecione origem e destino", {
+        description: "Informe a pasta de origem (ou um arquivo .bin) e a pasta de destino.",
         duration: 8000,
       });
       return;
@@ -275,8 +300,8 @@ export default function App() {
           sourceDir,
           destDir,
           mode,
-          decodePcm: mode === "extract" ? decodePcm : false,
-          selectedFiles: mode === "extract" ? selecionadosNaLista : [],
+          decodePcm: false,
+          selectedFiles: mode === "extract" ? selectedBins : [],
         },
         onProgress: channel,
       });
@@ -334,11 +359,6 @@ export default function App() {
 
   const percent =
     progress && progress.total > 0 ? (progress.processed / progress.total) * 100 : 0;
-  const selecionadosNaLista = binFiles.filter((name) =>
-    selectedBins.some((item) => item.toLowerCase() === name.toLowerCase()),
-  );
-  const totalSelecionados = selecionadosNaLista.length;
-  const todosSelecionados = binFiles.length > 0 && totalSelecionados === binFiles.length;
 
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-3xl flex-col gap-4 p-4 sm:gap-5 sm:p-6">
@@ -358,113 +378,19 @@ export default function App() {
         <CardHeader>
           <CardTitle>Pastas</CardTitle>
           <CardDescription>
-            Apenas os arquivos diretamente dentro da pasta de origem são processados (subpastas são ignoradas).
+            Selecione uma pasta de origem para extrair todos os .bin em lote, ou escolha um arquivo .bin específico. Apenas arquivos diretamente na pasta são processados (subpastas são ignoradas).
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4">
           <FolderField
             id="source-dir"
             label="Pasta de origem"
-            value={sourceDir}
-            placeholder={isPack ? "Selecione a pasta com os arquivos" : "Selecione a pasta com os arquivos .bin"}
+            value={sourceFile ?? sourceDir}
+            placeholder={isPack ? "Selecione a pasta com os arquivos" : "Selecione a pasta ou um arquivo .bin"}
             disabled={running}
             onPick={() => handlePick(true)}
+            onPickBin={isPack ? undefined : handlePickBin}
           />
-
-          {!isPack && (
-            <div className="grid min-w-0 gap-2 rounded-lg border p-3 sm:p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Label>Arquivos .bin para extrair</Label>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setSelectedBins([...binFiles])}
-                    disabled={running || binFiles.length === 0 || todosSelecionados}
-                  >
-                    Marcar todos
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setSelectedBins([])}
-                    disabled={running || totalSelecionados === 0}
-                  >
-                    Limpar
-                  </Button>
-                </div>
-              </div>
-              <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start">
-                <div className="max-h-48 min-w-0 flex-1 overflow-y-auto rounded-md border">
-                  {binFiles.length === 0 ? (
-                    <p className="p-3 text-sm text-muted-foreground">
-                      Nenhum arquivo .bin encontrado
-                    </p>
-                  ) : (
-                    <ul className="divide-y">
-                      {binFiles.map((name, index) => {
-                        const marcado = selectedBins.some(
-                          (item) => item.toLowerCase() === name.toLowerCase(),
-                        );
-                        const checkboxId = `bin-file-${index}`;
-                        return (
-                          <li
-                            key={name}
-                            className="flex min-w-0 items-start gap-2 p-2.5 hover:bg-muted/50"
-                          >
-                            <Checkbox
-                              id={checkboxId}
-                              checked={marcado}
-                              onCheckedChange={(checked) => toggleBin(name, checked === true)}
-                              disabled={running}
-                              className="mt-0.5 shrink-0"
-                            />
-                            <Label
-                              htmlFor={checkboxId}
-                              className={`min-w-0 cursor-pointer break-all text-sm font-normal leading-snug ${
-                                running ? "cursor-not-allowed opacity-60" : ""
-                              }`}
-                            >
-                              {name}
-                            </Label>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={handlePickBin}
-                  disabled={running}
-                  className="w-full shrink-0 sm:w-auto"
-                >
-                  <FileSearch />
-                  Escolher .bin…
-                </Button>
-              </div>
-              <p className="text-xs break-words text-muted-foreground">
-                {!sourceDir &&
-                  "Selecione a pasta de origem ou clique em “Escolher .bin…” para extrair apenas um arquivo. Sem seleção, todos os .bin da pasta são extraídos em lote."}
-                {sourceDir && binFiles.length === 0 &&
-                  "Nenhum arquivo .bin encontrado diretamente na pasta de origem. Use “Escolher .bin…” para selecionar um arquivo de outra pasta."}
-                {sourceDir && binFiles.length === 1 && totalSelecionados === 0 &&
-                  "Há apenas 1 arquivo .bin na origem; ele será extraído."}
-                {sourceDir && binFiles.length > 1 && totalSelecionados === 0 &&
-                  `Nenhum arquivo marcado: os ${binFiles.length} arquivos .bin da origem serão extraídos em lote. Para extrair somente alguns, marque-os na lista acima.`}
-                {sourceDir && binFiles.length > 0 && totalSelecionados > 0 && todosSelecionados &&
-                  (binFiles.length === 1
-                    ? "O arquivo .bin marcado será extraído."
-                    : `Todos os ${binFiles.length} arquivos .bin estão marcados e serão extraídos.`)}
-                {sourceDir && totalSelecionados > 0 && !todosSelecionados &&
-                  `${totalSelecionados} de ${binFiles.length} selecionados — os demais serão ignorados.`}
-              </p>
-            </div>
-          )}
-
           <FolderField
             id="dest-dir"
             label="Pasta de destino"
@@ -482,7 +408,7 @@ export default function App() {
           <CardDescription>
             {isPack
               ? "Empacota todos os arquivos da origem em um único .bin reversível, nomeado com o nome da pasta (nomes originais, SHA-256 e compressão automática), em ordem numérica por ID."
-              : "Extrai .bin do envelope do app (incluindo lotes com vários arquivos), bancos de voz RIFF/WAVE (ex.: VOICEALL.BIN) e .bin de terceiros reconhecidos por assinatura. Se a origem tiver vários .bin, o padrão é extrair todos em lote; para escolher quais, marque-os na lista “Arquivos .bin para extrair” ou use “Escolher .bin…” para selecionar um arquivo específico."}
+              : "Extrai .bin do envelope do app (incluindo lotes com vários arquivos), bancos de voz RIFF/WAVE (ex.: VOICEALL.BIN) e .bin de terceiros reconhecidos por assinatura. Escolhendo uma pasta de origem, todos os .bin são extraídos em lote; para extrair apenas um arquivo, selecione o .bin diretamente em “Pasta de origem”."}
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4">
@@ -513,33 +439,6 @@ export default function App() {
               </p>
             </AlertDescription>
           </Alert>
-
-          {!isPack && (
-            <div className="flex items-start gap-3 rounded-lg border p-3 sm:p-4">
-              <Checkbox
-                id="decode-pcm"
-                checked={decodePcm && ffmpegAvailable === true}
-                onCheckedChange={(checked) => setDecodePcm(checked === true)}
-                disabled={running || ffmpegAvailable !== true}
-                className="mt-0.5"
-              />
-              <div className="grid min-w-0 gap-1">
-                <Label
-                  htmlFor="decode-pcm"
-                  className={`leading-snug ${ffmpegAvailable === true ? "" : "text-muted-foreground"}`}
-                >
-                  Decodificar áudio para WAV PCM (via ffmpeg)
-                </Label>
-                <p className="text-xs break-words text-muted-foreground">
-                  {ffmpegAvailable === null && "Verificando se o ffmpeg está disponível…"}
-                  {ffmpegAvailable === true &&
-                    "Os WAVs ATRAC3+ do banco de voz (ex.: VOICEALL.BIN) serão convertidos para WAV PCM, tocável em qualquer player."}
-                  {ffmpegAvailable === false &&
-                    "ffmpeg não encontrado no PATH. Os WAVs ATRAC3+ originais serão extraídos sem decodificar. Para habilitar: winget install Gyan.FFmpeg"}
-                </p>
-              </div>
-            </div>
-          )}
         </CardContent>
       </Card>
 
