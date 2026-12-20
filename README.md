@@ -106,8 +106,8 @@ Saídas (dependendo do alvo configurado em `src-tauri/tauri.conf.json`):
    - ligado: **Converter para `.bin`** — empacota **todos** os arquivos do nível superior da origem em **um único `.bin`** chamado `<nome-da-pasta>.bin` (ex.: pasta `origem` → `origem.bin`). Para restaurar, use o modo de extração com esse `.bin` na origem.
 3. Ainda no modo de extração, o campo **“Arquivo .bin para extrair”** lista os `.bin` encontrados na pasta de origem:
    - **Todos os N arquivos .bin (lote)** (padrão): extrai todos em lote;
-   - escolher um nome específico: extrai **somente** aquele `.bin` e ignora os demais. Quando há mais de um `.bin`, a UI avisa que o padrão é o lote e que a seleção de um item desconsidera os outros.
-   - Se a origem tiver apenas 1 `.bin`, ele já é o único item; se não tiver nenhum, a UI avisa.
+   - escolher um nome específico na lista (ou clicar em **“Escolher .bin…”** para abrir o seletor de arquivos `.bin` diretamente): extrai **somente** aquele `.bin` e ignora os demais. Quando há mais de um `.bin`, a UI avisa que o padrão é o lote e que a seleção de um item desconsidera os outros.
+   - Se a origem tiver apenas 1 `.bin`, ele já é o único item; se não tiver nenhum, a UI avisa. Escolher um `.bin` por “Escolher .bin…” também define a pasta de origem como a pasta desse arquivo.
 4. Se o `ffmpeg` estiver disponível, aparece também a caixa **“Decodificar áudio para WAV PCM (via ffmpeg)”**: marcada, os WAVs ATRAC3+ de bancos de voz são convertidos para WAV PCM 16 bits (tocável em qualquer player); desmarcada ou sem `ffmpeg`, os WAVs originais são extraídos como estão.
 5. Clique em **Iniciar processamento** e acompanhe a barra de progresso. Ao final, um toast resume o resultado e os erros aparecem listados por arquivo.
 

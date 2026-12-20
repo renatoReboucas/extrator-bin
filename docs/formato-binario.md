@@ -140,7 +140,7 @@ O nome de saída é `<nome-sem-extensão>.<extensão detectada>` (ex.: `musica.b
 ## Decisões e limites
 
 - **Somente nível superior**: a listagem usa `read_dir` sem recursão; subpastas são ignoradas.
-- **Um `.bin` específico em vez do lote**: no modo de extração, se a origem tiver mais de um `.bin`, a UI lista os arquivos (`list_bin_files`) e permite escolher um só; o backend valida o nome (nome simples, extensão `.bin`, existente na origem) e processa apenas ele, ignorando os demais.
+- **Um `.bin` específico em vez do lote**: no modo de extração, se a origem tiver mais de um `.bin`, a UI lista os arquivos (`list_bin_files`) e permite escolher um só na lista ou pelo botão “Escolher .bin…” (seletor de arquivos filtrado por `.bin`); o backend valida o nome (nome simples, extensão `.bin`, existente na origem) e processa apenas ele, ignorando os demais.
 - **Sem sobrescrita**: `unique_path` testa a existência e acrescenta ` (n)` antes da extensão (até 9999).
 - **Modo inverso só com envelope**: converter arquivos para `.bin` não reconstrói o banco RIFF/WAVE original; a ida e volta garantida é `pasta com arquivos → <pasta>.bin → arquivos originais` (todos byte a byte, conferidos por SHA-256).
 - **Limites de memória**: arquivos são lidos inteiros em memória no lote (adequado a lotes de áudio/documentos); o limite de descompactação do fallback é 512 MiB, o do envelope individual é `original_size + 1` e o do lote é 1 GiB.

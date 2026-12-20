@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   AlertTriangle,
   ArrowLeftRight,
   CheckCircle2,
+  FileSearch,
   FolderOpen,
   Info,
   Loader2,
@@ -120,6 +121,8 @@ export default function App() {
   const [notes, setNotes] = useState<string[]>([]);
   const [binFiles, setBinFiles] = useState<string[]>([]);
   const [selectedBin, setSelectedBin] = useState("");
+  // Guarda o `.bin` escolhido pelo seletor de arquivos enquanto a pasta é carregada.
+  const pendingBinRef = useRef<string | null>(null);
 
   const isPack = mode === "pack";
 
@@ -132,6 +135,7 @@ export default function App() {
   // Lista os `.bin` da origem para permitir escolher um único arquivo em vez do lote.
   useEffect(() => {
     if (isPack || !sourceDir) {
+      pendingBinRef.current = null;
       setBinFiles([]);
       setSelectedBin("");
       return;
@@ -141,10 +145,16 @@ export default function App() {
       .then((arquivos) => {
         if (cancelado) return;
         setBinFiles(arquivos);
-        setSelectedBin("");
+        const preferido = pendingBinRef.current;
+        pendingBinRef.current = null;
+        const escolhido = preferido
+          ? arquivos.find((item) => item.toLowerCase() === preferido.toLowerCase())
+          : undefined;
+        setSelectedBin(escolhido ?? "");
       })
       .catch(() => {
         if (cancelado) return;
+        pendingBinRef.current = null;
         setBinFiles([]);
         setSelectedBin("");
       });
@@ -172,6 +182,49 @@ export default function App() {
     if (!selected) return;
     if (source) setSourceDir(selected);
     else setDestDir(selected);
+  }
+
+  async function handlePickBin() {
+    let selected: string | null;
+    try {
+      const escolhido = await open({
+        directory: false,
+        multiple: false,
+        title: "Selecione o arquivo .bin",
+        filters: [{ name: "Arquivo .bin", extensions: ["bin"] }],
+      });
+      selected = typeof escolhido === "string" ? escolhido : null;
+    } catch (err) {
+      toast.error("Não foi possível abrir o seletor de arquivos", {
+        description: String(err),
+        duration: 10000,
+      });
+      return;
+    }
+    if (!selected) return;
+
+    const idx = Math.max(selected.lastIndexOf("\\"), selected.lastIndexOf("/"));
+    const name = idx >= 0 ? selected.slice(idx + 1) : selected;
+    const dir = idx > 0 ? selected.slice(0, idx) : "";
+    if (!dir || !name.toLowerCase().endsWith(".bin")) {
+      toast.error("Selecione um arquivo .bin", {
+        description: "O arquivo escolhido não é um .bin válido.",
+        duration: 8000,
+      });
+      return;
+    }
+
+    if (dir === sourceDir) {
+      setBinFiles((atuais) =>
+        atuais.some((item) => item.toLowerCase() === name.toLowerCase())
+          ? atuais
+          : [...atuais, name].sort((a, b) => a.localeCompare(b)),
+      );
+      setSelectedBin(name);
+      return;
+    }
+    pendingBinRef.current = name;
+    setSourceDir(dir);
   }
 
   async function handleStart() {
@@ -311,7 +364,7 @@ export default function App() {
           <CardDescription>
             {isPack
               ? "Empacota todos os arquivos da origem em um único .bin reversível, nomeado com o nome da pasta (nomes originais, SHA-256 e compressão automática)."
-              : "Extrai .bin do envelope do app (incluindo lotes com vários arquivos), bancos de voz RIFF/WAVE (ex.: VOICEALL.BIN) e .bin de terceiros reconhecidos por assinatura. Se a origem tiver vários .bin, você pode extrair todos em lote ou escolher apenas um."}
+              : "Extrai .bin do envelope do app (incluindo lotes com vários arquivos), bancos de voz RIFF/WAVE (ex.: VOICEALL.BIN) e .bin de terceiros reconhecidos por assinatura. Se a origem tiver vários .bin, o padrão é extrair todos em lote; para extrair só um, escolha-o em “Arquivo .bin para extrair” ou clique em “Escolher .bin…”."}
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4">
@@ -333,36 +386,49 @@ export default function App() {
           {!isPack && (
             <div className="grid gap-2 rounded-lg border p-3 sm:p-4">
               <Label htmlFor="bin-select">Arquivo .bin para extrair</Label>
-              <select
-                id="bin-select"
-                value={selectedBin}
-                onChange={(event) => setSelectedBin(event.target.value)}
-                disabled={running || !sourceDir || binFiles.length === 0}
-                title={
-                  binFiles.length > 1 && selectedBin === ""
-                    ? "Todos os arquivos .bin da pasta serão extraídos em lote"
-                    : undefined
-                }
-                className="h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <option value="">
-                  {binFiles.length > 0
-                    ? `Todos os ${binFiles.length} ${plural(binFiles.length, "arquivo .bin", "arquivos .bin")} (lote)`
-                    : "Nenhum arquivo .bin encontrado"}
-                </option>
-                {binFiles.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
+              <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
+                <select
+                  id="bin-select"
+                  value={selectedBin}
+                  onChange={(event) => setSelectedBin(event.target.value)}
+                  disabled={running || !sourceDir || binFiles.length === 0}
+                  title={
+                    binFiles.length > 1 && selectedBin === ""
+                      ? "Todos os arquivos .bin da pasta serão extraídos em lote"
+                      : undefined
+                  }
+                  className="h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-1"
+                >
+                  <option value="">
+                    {binFiles.length > 0
+                      ? `Todos os ${binFiles.length} ${plural(binFiles.length, "arquivo .bin", "arquivos .bin")} (lote)`
+                      : "Nenhum arquivo .bin encontrado"}
                   </option>
-                ))}
-              </select>
+                  {binFiles.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handlePickBin}
+                  disabled={running}
+                  className="w-full shrink-0 sm:w-auto"
+                >
+                  <FileSearch />
+                  Escolher .bin…
+                </Button>
+              </div>
               <p className="text-xs break-words text-muted-foreground">
-                {!sourceDir && "Selecione a pasta de origem para listar os arquivos .bin disponíveis."}
+                {!sourceDir &&
+                  "Selecione a pasta de origem ou clique em “Escolher .bin…” para extrair apenas um arquivo. Sem seleção, todos os .bin da pasta são extraídos em lote."}
                 {sourceDir && binFiles.length === 0 &&
-                  "Nenhum arquivo .bin encontrado diretamente na pasta de origem."}
+                  "Nenhum arquivo .bin encontrado diretamente na pasta de origem. Use “Escolher .bin…” para selecionar um arquivo de outra pasta."}
                 {sourceDir && binFiles.length === 1 && "Há apenas 1 arquivo .bin na origem; ele será extraído."}
                 {sourceDir && binFiles.length > 1 && selectedBin === "" &&
-                  `Há ${binFiles.length} arquivos .bin na origem e todos serão extraídos em lote por padrão. Se quiser extrair somente um, escolha-o na lista acima — os demais serão ignorados.`}
+                  `Há ${binFiles.length} arquivos .bin na origem e todos serão extraídos em lote por padrão. Para extrair somente um, escolha-o na lista acima ou em “Escolher .bin…” — os demais serão ignorados.`}
                 {selectedBin !== "" &&
                   `Somente "${selectedBin}" será extraído; os demais .bin da pasta de origem serão ignorados.`}
               </p>
